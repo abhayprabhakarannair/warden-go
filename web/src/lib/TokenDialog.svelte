@@ -17,7 +17,7 @@
   <p role="status">{said}</p>
   <p>On that machine, put it in <code>/etc/warden/token</code> and this in <code>/etc/warden/warden.json</code>:</p>
   <pre>{config}</pre>
-  <p>Then run <code>warden check</code> there.</p>
+  <p>Then see whether the agent can use them: <code>sudo -u warden /usr/local/bin/warden check</code>, or just <code>warden check</code> on a router.</p>
 </Dialog>
 
 <style>

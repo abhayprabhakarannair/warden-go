@@ -21,13 +21,39 @@ type target struct {
 	send   func(context.Context, Alert) error
 	wait   time.Duration // after a failure, doubled each time
 	next   time.Time
-	hour   time.Time
-	sent   map[string]int // by agent, this hour
+	left   map[string]*allowance // by agent
 }
 
-// mostSent is how many messages about one agent go out in an hour. One that flaps, or that someone took over, must not
-// use up what the notification service allows, or nobody hears about the others.
-const mostSent = 20
+// allowance is how many messages about one agent may still go out. One that flaps, or that someone took over, must not
+// use up what the notification service takes in a day (ntfy.sh: 250), or nobody hears about the others.
+type allowance struct {
+	left float64
+	at   time.Time
+	told bool // that messages are held back
+}
+
+const (
+	mostSent    = 20.0
+	sentHourly  = 4.0 // what it grows by
+	forCritical = 5.0 // the last ones are for critical alerts
+)
+
+func (t *target) allowance(agent string, now time.Time) *allowance {
+	l := t.left[agent]
+	if l == nil {
+		if t.left == nil {
+			t.left = map[string]*allowance{}
+		}
+		l = &allowance{left: mostSent, at: now}
+		t.left[agent] = l
+	}
+	l.left = min(mostSent, l.left+now.Sub(l.at).Hours()*sentHourly)
+	l.at = now
+	if l.left > mostSent/2 {
+		l.told = false
+	}
+	return l
+}
 
 // errRefused means that the message is at fault and not the target.
 var errRefused = errors.New("the message was refused")
@@ -62,21 +88,30 @@ func (s *Server) notifyOne(ctx context.Context, t *target, now time.Time) error 
 		if a.Closed > 0 {
 			told = 2
 		}
-		if h := now.Truncate(time.Hour); h != t.hour {
-			t.hour, t.sent = h, map[string]int{}
-		}
-		if n := t.sent[a.Agent]; !a.Muted && n <= mostSent {
-			out := a
-			if n == mostSent {
-				out = Alert{Key: a.Agent + "/flood", Agent: a.Agent, Severity: "warning", Opened: now.UnixMilli(), Text: "Too many alerts about " + a.Agent + ": the rest of this hour's are only on the page"}
+		if !a.Muted {
+			l, need := t.allowance(a.Agent, now), 1.0
+			if a.Severity != "critical" {
+				need += forCritical
 			}
-			t.sent[a.Agent]++
-			if err := t.send(ctx, out); errors.Is(err, errRefused) {
+			if held := l.left < need; held && l.told {
+				// One that is still open, or whose beginning was told, waits its turn; one that came and went is dropped.
+				if _, err := s.store.db.Exec("UPDATE alerts SET "+t.column+" = 2 WHERE id = ? AND closed > 0 AND "+t.column+" = 0", a.ID); err != nil {
+					return err
+				}
+				continue
+			} else if held {
+				a = Alert{Key: a.Agent + "/flood", Agent: a.Agent, Severity: "warning", Opened: now.UnixMilli(), Text: "Too many alerts about " + a.Agent + ": more will come late or only show on the page"}
+			}
+			if err := t.send(ctx, a); errors.Is(err, errRefused) {
 				log.Printf("%s: alert %d: %v", t.column, a.ID, err) // and on to the next
 			} else if err != nil {
-				t.sent[a.Agent]--
 				return err
 			}
+			if a.ID == 0 {
+				l.told = true
+				continue
+			}
+			l.left--
 		}
 		if _, err := s.store.db.Exec("UPDATE alerts SET "+t.column+" = ? WHERE id = ? AND severity = ?", told, a.ID, a.Severity); err != nil {
 			return err

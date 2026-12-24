@@ -1,5 +1,6 @@
 import { connect, createServer, type Socket } from 'node:net';
 import { expect, test, type Page } from '@playwright/test';
+import type { Agent, Hello } from '../src/lib/types';
 
 const errors: string[] = [];
 
@@ -76,6 +77,11 @@ test('plans a command', async ({ page }) => {
   const section = page.locator('section', { has: page.getByRole('heading', { name: 'Schedule' }) });
   await section.getByRole('button', { name: 'Add' }).click();
   const dialog = page.getByRole('dialog');
+  await dialog.getByRole('combobox', { name: /^On/ }).selectOption('router'); // not the first
+  await dialog.getByRole('combobox', { name: /^Do/ }).selectOption('wake');
+  await page.waitForTimeout(2500);
+  await expect(dialog.getByRole('combobox', { name: /^On/ })).toHaveValue('router'); // still, after updates
+  await expect(dialog.getByRole('combobox', { name: /^Do/ })).toHaveValue('wake');
   await dialog.getByRole('combobox', { name: /^On/ }).selectOption('desktop');
   await dialog.getByRole('combobox', { name: /^Do/ }).selectOption('suspend');
   await dialog.getByRole('combobox', { name: /^When/ }).selectOption('cron');
@@ -85,8 +91,6 @@ test('plans a command', async ({ page }) => {
   await expect(dialog.getByRole('alert')).toContainText('99');
   await dialog.getByRole('combobox', { name: /^When/ }).selectOption('weekdays');
   await dialog.locator('[name=time]').fill('23:15');
-  await page.waitForTimeout(2500);
-  await expect(dialog.getByRole('combobox', { name: /^On/ })).toHaveValue('desktop'); // still, after updates
   await dialog.getByRole('button', { name: 'Add' }).click();
   await expect(section.getByText('Weekdays at')).toContainText('<b>night</b>');
   await section.getByRole('button', { name: 'Pause: put desktop to sleep' }).click();
@@ -168,3 +172,107 @@ for (const [name, width] of [['desktop', 1280], ['phone', 360]] as const) {
     }
   });
 }
+
+// A home made up here, for what the demo doesn't show. What the page asks for is only written down.
+test.describe('a made-up home', () => {
+  test.use({ timezoneId: 'Asia/Tokyo' });
+
+  const now = Date.now();
+  const agent = (name: string, more: Partial<Agent>): Agent => ({ name, online: true, seen: now, commands: [], modules: {}, ...more });
+  const link = (name: string) => ({ name, status: 'online' });
+  const home: Hello = {
+    user: { name: 'ann', role: 'admin' }, version: '1', now, zone: 'UTC', offset: 0, events: [], commands: [], jobs: [],
+    agents: [
+      agent('nas', { modules: { system: { data: {}, at: now } } }),
+      agent('pc', { commands: [{ name: 'reboot' }, { name: 'shutdown' }, { name: 'suspend' }] }), // and nothing to wake it
+      agent('router', {
+        online: false, reason: 'lost', modules: {
+          links: { data: { active: 'one', links: [link('one'), link('two')], can_route: true }, at: now },
+          devices: { data: { devices: [{ ip: '192.0.2.5', name: 'tv', reserved: true }] }, at: now },
+        },
+      }),
+    ],
+    alerts: [{ id: 1, key: 'nas/mem', agent: 'nas', severity: 'warning', text: 'nas has little memory left', opened: now, closed: 0, muted: false }],
+  };
+  let asked: [string, string, unknown][];
+
+  test.beforeEach(async ({ page }) => {
+    asked = [];
+    await page.addInitScript(hello => {
+      window.EventSource = class extends EventTarget {
+        static CLOSED = 2;
+        readyState = 1;
+        constructor() {
+          super();
+          const say = (h: object) => this.dispatchEvent(new MessageEvent('hello', { data: JSON.stringify(h) }));
+          setTimeout(() => say(hello));
+          Object.assign(window, { update: () => say({ ...hello, version: '2' }) });
+        }
+        close() {}
+      } as never;
+    }, home);
+    await page.route('**/api/**', async route => {
+      const r = route.request(), url = new URL(r.url());
+      if (r.method() !== 'GET') asked.push([r.method(), url.pathname, r.postDataJSON()]);
+      const series = Object.fromEntries(url.searchParams.getAll('metric').map(m => [m, [[now, m.endsWith('two') ? 2e6 : 1e6]]]));
+      await route.fulfill({ json: url.pathname === '/api/series' ? { from: now - 1000, to: now, step: 1000, series } : url.pathname === '/api/agents' ? { token: 'wa_x' } : url.pathname.endsWith('/commands') ? { status: 'ok' } : [] });
+    });
+    await page.goto('/');
+  });
+
+  test('names what is wrong, and mutes it', async ({ page }) => {
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('router is not answering');
+    await page.getByRole('button', { name: 'Mute: nas has little memory left' }).click();
+    await expect.poll(() => asked).toEqual([['POST', '/api/mutes', { key: 'nas/mem', muted: true }]]);
+  });
+
+  test('sends the power command that was pressed, after asking', async ({ page }) => {
+    await page.locator('summary', { hasText: 'pc' }).click();
+    for (const [press, confirm, name] of [['Restart', 'Restart', 'reboot'], ['Shut down', 'Shut down', 'shutdown'], ['Sleep pc', 'Put to sleep', 'suspend']] as const) {
+      asked = [];
+      await page.getByRole('button', { name: press }).click();
+      const dialog = page.getByRole('dialog', { name: `${confirm} pc?` });
+      if (name === 'suspend') await expect(dialog.getByText('Nothing here can wake it')).toBeVisible();
+      expect(asked).toEqual([]);
+      await dialog.getByRole('button', { name: confirm }).click();
+      await expect.poll(() => asked).toEqual([['POST', '/api/agents/pc/commands', { name, args: {} }]]);
+    }
+  });
+
+  test('moves nothing on a router that is gone', async ({ page }) => {
+    await page.getByRole('link', { name: 'Devices' }).click();
+    await expect(page.getByText('tv')).toBeVisible();
+    await expect(page.getByText('As last seen')).toBeVisible();
+    await expect(page.getByRole('main').getByRole('button')).toHaveCount(0);
+  });
+
+  test('plans something once, at the time of whoever asks', async ({ page }) => {
+    await page.goto('/#more');
+    await page.getByRole('button', { name: 'Add' }).first().click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('combobox', { name: /^When/ }).selectOption('once');
+    await dialog.getByLabel('Day and time').fill('2100-01-02T09:30');
+    await dialog.getByRole('button', { name: 'Add' }).click();
+    await expect.poll(() => asked).toEqual([['POST', '/api/jobs', { agent: 'pc', name: 'reboot', args: {}, note: '', next: Date.UTC(2100, 0, 2, 0, 30) }]]);
+  });
+
+  test('gives the agent chosen a new token', async ({ page }) => {
+    await page.goto('/#more');
+    await page.getByRole('button', { name: 'New token for pc' }).click();
+    await page.getByRole('button', { name: 'Replace' }).click();
+    await expect(page.getByRole('dialog', { name: 'Token for pc' })).toContainText('wa_x');
+    expect(asked).toEqual([['POST', '/api/agents', { name: 'pc' }]]);
+  });
+
+  test('draws each link by its own numbers', async ({ page }) => {
+    await page.goto('/#charts');
+    const chart = page.getByRole('slider', { name: 'Download' });
+    await chart.press('End');
+    await expect(chart).toHaveAttribute('aria-valuetext', /one 1 Mbit\/s, two 2 Mbit\/s$/);
+  });
+
+  test('reloads for a new version', async ({ page }) => {
+    await expect(page.getByRole('heading', { name: 'Machines' })).toBeVisible();
+    await Promise.all([page.waitForEvent('load'), page.evaluate(() => (window as unknown as { update(): void }).update())]);
+  });
+});

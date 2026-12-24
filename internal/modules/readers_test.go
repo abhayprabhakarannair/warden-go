@@ -174,8 +174,9 @@ func TestPower(t *testing.T) {
 	}
 	w.expect("power_failed")
 	p.DryRun = true
-	if got := do("reboot"); got != "" {
-		t.Fatal("a dry run did ", got)
+	did = nil
+	if out, err := p.Commands()[0].Run(t.Context(), nil); err == nil || did != nil {
+		t.Fatal("a dry run looks like the real thing: ", out, did) // the agent does no After when Run fails
 	}
 	p.Awake = true
 	if got := do("suspend"); got != "no such command" {

@@ -54,6 +54,8 @@ func (w *world) expect(events ...string) {
 func TestLinkQuality(t *testing.T) {
 	w := newWorld(t)
 	l := &Links{Host: w.host, Emit: w.emit, Links: []router.Link{{Name: "one", Interface: "wan1", Device: "eth1"}}}
+	var told []string
+	l.Helper = func(q router.Request) (router.Reply, error) { told = q.Degraded; return router.Reply{}, nil }
 	poll := func(seconds int, lossEvery int, ms int) wire.Link {
 		t.Helper()
 		var out any
@@ -80,21 +82,30 @@ func TestLinkQuality(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 	w.expect()
-	if s := poll(60, 10, 20); !s.Degraded || *s.LossPct != 10 {
+	if s := poll(20, 10, 20); s.Degraded {
+		t.Fatalf("two lost pings are chance: %+v", s)
+	}
+	if s := poll(180, 10, 20); !s.Degraded || *s.LossPct != 10 {
 		t.Fatalf("%+v", s)
 	}
 	w.expect("link_degraded")
-	if s := poll(60, 25, 20); !s.Degraded { // 5 %: better, but not good
+	if !slices.Equal(told, []string{"one"}) {
+		t.Fatalf("the helper goes on using a bad link: %v", told)
+	}
+	if s := poll(300, 25, 20); !s.Degraded { // 4 %: better, but not good
 		t.Fatalf("recovered at %v%%", *s.LossPct)
 	}
-	if s := poll(60, 0, 20); !s.Degraded || *s.LossPct != 0 {
+	if s := poll(130, 0, 20); !s.Degraded || *s.LossPct > goodLoss {
 		t.Fatalf("good only just now: %+v", s)
 	}
 	if s := poll(60, 0, 20); s.Degraded {
 		t.Fatalf("%+v", s)
 	}
 	w.expect("link_recovered")
-	if s := poll(60, 0, 400); !s.Degraded {
+	if len(told) != 0 {
+		t.Fatal(told)
+	}
+	if s := poll(120, 0, 400); !s.Degraded {
 		t.Fatalf("%+v", s)
 	}
 	w.expect("link_degraded")
@@ -286,12 +297,15 @@ func TestLinkQualityAsMwan3Measures(t *testing.T) {
 		return 100 * bad / (seconds - 60), len(w.events)
 	}
 	for _, timeout := range []int{2, 4} {
-		for _, loss := range []float64{0.01, 0.02, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5} {
+		for _, c := range []struct {
+			loss     float64
+			from, to int // how much of the time it may be called bad
+		}{{0.005, 0, 2}, {0.01, 0, 6}, {0.06, 80, 100}, {0.1, 90, 100}, {0.2, 90, 100}, {0.5, 90, 100}} {
 			random := rand.New(rand.NewPCG(1, 2))
-			bad, events := run(2, timeout, 1800, func(int, int) bool { return random.Float64() >= loss })
-			t.Logf("timeout %d s, %.0f %% loss: called bad %d %% of the time, %d events", timeout, loss*100, bad, events)
-			if loss >= 0.15 && bad < 85 || loss <= 0.01 && bad > 15 {
-				t.Errorf("timeout %d s, %.0f %% loss: called bad %d %% of the time", timeout, loss*100, bad)
+			bad, events := run(2, timeout, 3600, func(int, int) bool { return random.Float64() >= c.loss })
+			t.Logf("timeout %d s, %.1f %% loss: called bad %d %% of the time, %d events", timeout, c.loss*100, bad, events)
+			if bad < c.from || bad > c.to || events > 5 {
+				t.Errorf("timeout %d s, %.1f %% loss: called bad %d %% of the time, %d events", timeout, c.loss*100, bad, events)
 			}
 		}
 		random := rand.New(rand.NewPCG(3, 4))
@@ -299,9 +313,11 @@ func TestLinkQualityAsMwan3Measures(t *testing.T) {
 			t.Errorf("timeout %d s: a link bad from the start is called bad only %d %% of the time", timeout, bad)
 		}
 		for dead := range 2 {
-			bad, events := run(2, timeout, 600, func(sec, target int) bool { return target != dead || sec < 120 || sec > 360 })
-			if bad > 0 || events > 0 {
-				t.Errorf("timeout %d s, target %d dead for a while: bad %d %% of the time", timeout, dead, bad)
+			for _, long := range []int{10, 40, 170} {
+				bad, events := run(2, timeout, 900, func(sec, target int) bool { return target != dead || sec < 200 || sec >= 200+long })
+				if bad > 0 || events > 0 {
+					t.Errorf("timeout %d s, target %d dead for %d s: bad %d %% of the time", timeout, dead, long, bad)
+				}
 			}
 		}
 	}
@@ -313,7 +329,7 @@ func TestLinkQualityWithoutLatency(t *testing.T) {
 	l := &Links{Host: w.host, Emit: w.emit, Links: []router.Link{{Name: "one", Interface: "wan1", Device: "eth1"}}}
 	poll := func(first, second string) (s wire.Link) {
 		t.Helper()
-		for i := range 60 {
+		for i := range 180 {
 			w.now = w.now.Add(time.Second)
 			w.write(router.TrackDir+"/wan1/TRACK_OUTPUT", "PING")
 			if first == "some" {
@@ -339,7 +355,7 @@ func TestLinkQualityWithoutLatency(t *testing.T) {
 	}
 	poll("up", "skipped")
 	if s := poll("up", "skipped"); s.Degraded {
-		t.Fatalf("still bad after two minutes without loss: %+v", s)
+		t.Fatalf("still bad long after the last loss: %+v", s)
 	}
 	w.write(router.TrackDir+"/wan1/STATUS", "disconnecting") // one round failed; mwan3 goes on using it
 	w.events = nil

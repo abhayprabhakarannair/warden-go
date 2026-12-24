@@ -231,7 +231,7 @@ func conditions(a *Agent) (list []condition) {
 				if l.LatencyMS != nil {
 					why = cmp.Or(why, ":") + fmt.Sprintf(" %.0f ms", *l.LatencyMS)
 				}
-				add("degraded:"+l.Name, "warning", 2*time.Minute, "%s is up but bad%s", l.Name, why)
+				add("degraded:"+l.Name, "warning", 5*time.Minute, "%s is up but bad%s", l.Name, why)
 			}
 			if used := float64(a.Usage[l.Name]) / float64(l.CapBytes) * 100; l.CapBytes > 0 && used >= 80 {
 				severity := "warning"

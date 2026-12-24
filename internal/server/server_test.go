@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -24,6 +25,9 @@ type rig struct {
 	t    *testing.T
 	time time.Time
 	h    http.Handler
+
+	srv   *httptest.Server // with connect
+	token string
 }
 
 func newRig(t *testing.T, conf Config) *rig {
@@ -309,8 +313,8 @@ func TestOneAgentCantFloodThePhone(t *testing.T) {
 		}
 	}
 	flap(200)
-	if len(got) != mostSent+1 || !strings.HasPrefix(got[mostSent], "Too many alerts about router") {
-		t.Fatalf("%d messages, the last %q", len(got), got[len(got)-1])
+	if n := len(got); n < 20 || n > 25 || !slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, "Too many alerts about router") }) {
+		t.Fatalf("%d messages: %q", n, got)
 	}
 	r.agents["pc"].Reason = "lost" // another one is still heard
 	r.wait(3 * time.Minute)
@@ -318,11 +322,52 @@ func TestOneAgentCantFloodThePhone(t *testing.T) {
 	if last := got[len(got)-1]; last != "pc is not answering" {
 		t.Fatal(last)
 	}
-	got = nil
-	r.time = r.time.Truncate(time.Hour).Add(time.Hour)
-	flap(4)
-	if len(got) == 0 {
-		t.Fatal("silent for good")
+	target := &target{}
+	sent := 0
+	for i := range 24 * 60 {
+		if l := target.allowance("pc", r.time.Add(time.Duration(i)*time.Minute)); l.left >= 1 {
+			l.left--
+			sent++
+		}
+	}
+	if sent > 125 {
+		t.Fatalf("%d messages in a day", sent)
+	}
+}
+
+// A line that flaps for an hour must not hide that the router is gone.
+func TestCriticalAlertsGetThrough(t *testing.T) {
+	var got []string
+	hook := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = append(got, r.Header.Get("Title")) }))
+	defer hook.Close()
+	r := newRig(t, Config{Ntfy: hook.URL})
+	step := func(d time.Duration) {
+		for end := r.time.Add(d); r.time.Before(end); {
+			r.wait(5 * time.Second)
+			r.notify(t.Context())
+		}
+	}
+	spare := func(status string) {
+		r.put("links", `{"active":"one","links":[{"name":"one","status":"online"},{"name":"two","status":"`+status+`"}]}`)
+	}
+	for range 30 {
+		spare("offline")
+		step(130 * time.Second)
+		spare("online")
+		step(70 * time.Second)
+	}
+	a := r.agents["router"]
+	a.Online, a.Reason = false, "lost"
+	step(3 * time.Minute)
+	if last := got[len(got)-1]; last != "router is not answering" {
+		t.Fatalf("%q", got)
+	}
+	n := len(got)
+	a.Online, a.Reason = true, ""
+	spare("offline") // held back, but it lasts
+	step(3 * time.Hour)
+	if !slices.Contains(got[n:], "two is down") {
+		t.Fatalf("%q", got[n:])
 	}
 }
 
@@ -473,31 +518,111 @@ func TestLateJobs(t *testing.T) {
 	}
 }
 
+// connect is an agent's side of a real connection, once it is let in.
+func (r *rig) connect(name string, commands []wire.CmdSpec) *websocket.Conn {
+	r.t.Helper()
+	if r.srv == nil {
+		r.srv = httptest.NewServer(r.h)
+		r.t.Cleanup(r.srv.Close)
+		var err error
+		if r.token, err = r.store.AddAgent(name); err != nil {
+			r.t.Fatal(err)
+		}
+		r.syncAgents()
+	}
+	c, _, err := websocket.Dial(r.t.Context(), r.srv.URL+wire.Path, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + r.token}}, Subprotocols: []string{wire.Protocol}})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { c.CloseNow() })
+	conn := func() *websocket.Conn {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.agents[name].conn
+	}
+	before := conn()
+	if err := wire.Send(r.t.Context(), c, wire.Message{Type: wire.Hello, Session: "s", Commands: commands}); err != nil {
+		r.t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if now := conn(); now != before && now != nil {
+			return c
+		}
+	}
+	r.t.Fatal("it was not let in")
+	return nil
+}
+
+func TestAcks(t *testing.T) {
+	r := newRig(t, Config{})
+	c := r.connect("pi", nil)
+	say := func(seq uint64) error {
+		if err := wire.Send(t.Context(), c, wire.Message{Type: wire.Event, Kind: "tested", Seq: seq}); err != nil {
+			t.Fatal(err)
+		}
+		m, err := wire.Read(t.Context(), c)
+		if err == nil && (m.Type != wire.Ack || m.Seq != seq) {
+			t.Fatalf("%+v", m)
+		}
+		return err
+	}
+	if err := say(1); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := r.store.Events("pi", 1<<60, 10); list[0].Kind != "tested" {
+		t.Fatalf("%+v", list)
+	}
+	if _, err := r.store.db.Exec("ALTER TABLE events RENAME TO gone"); err != nil {
+		t.Fatal(err)
+	}
+	if say(2) == nil {
+		t.Fatal("said it was stored when it wasn't, so the agent forgets it")
+	}
+}
+
+func TestReconnectBeforeTheOldOneIsGone(t *testing.T) {
+	r := newRig(t, Config{})
+	old := r.connect("pi", nil)
+	r.connect("pi", nil)
+	if _, err := wire.Read(t.Context(), old); err == nil {
+		t.Fatal("two connections")
+	}
+	time.Sleep(50 * time.Millisecond) // for the end of the old one to be noticed
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if a := r.agents["pi"]; !a.Online || a.conn == nil {
+		t.Fatalf("its old connection took it offline: %+v", a)
+	}
+	if b, _ := json.Marshal(r.agents["pi"]); !strings.Contains(string(b), `"commands":[]`) {
+		t.Fatalf("the page can't read this: %s", b)
+	}
+}
+
+func TestRefusals(t *testing.T) {
+	r := newRig(t, Config{})
+	pw, _ := r.store.AddUser("ann", Admin)
+	for _, c := range []struct {
+		path, body string
+		code       int
+	}{
+		{"/api/agents/router/commands", `{"name":"route","args":{"device":"192.0.2.5","link":"two"},"minutes":10081}`, 400},
+		{"/api/agents/router/commands", `{"name":"route","args":{"device":"192.0.2.5","link":"two"},"minutes":-1}`, 400},
+		{"/api/agents/router/commands", `{"name":"route","args":{"device":"192.0.2.5","link":"two"},"minutes":10080}`, 409}, // it is offline
+	} {
+		if code, body := r.call("POST", c.path, c.body, func(q *http.Request) { q.SetBasicAuth("ann", pw) }); code != c.code {
+			t.Errorf("%s: %d %s", c.body, code, body)
+		}
+	}
+	if err := post(t.Context(), "http://127.0.0.1:1/secret", nil, nil); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Errorf("a webhook's secret address gets into the log: %v", err)
+	}
+}
+
 // The user asks for "automatic", and nobody answers.
 func TestTheWayBackSurvivesSilence(t *testing.T) {
 	r := newRig(t, Config{})
-	token, err := r.store.AddAgent("pi")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.syncAgents()
-	srv := httptest.NewServer(r.h)
-	defer srv.Close()
-	c, _, err := websocket.Dial(t.Context(), srv.URL+wire.Path, &websocket.DialOptions{
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + token}}, Subprotocols: []string{wire.Protocol}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.CloseNow()
-	spec := wire.CmdSpec{Name: "route", Args: []wire.ArgSpec{{Name: "device"}, {Name: "link", Options: []string{"auto", "two"}}}}
-	if err := wire.Send(t.Context(), c, wire.Message{Type: wire.Hello, Session: "s", Commands: []wire.CmdSpec{spec}}); err != nil {
-		t.Fatal(err)
-	}
-	for online := false; !online; time.Sleep(time.Millisecond) {
-		r.mu.Lock()
-		online = r.agents["pi"].Online
-		r.mu.Unlock()
-	}
+	r.connect("pi", []wire.CmdSpec{{Name: "route", Args: []wire.ArgSpec{{Name: "device"}, {Name: "link", Options: []string{"auto", "two"}}}}})
 	if _, err := r.store.addJob(Job{Agent: "pi", Name: "route", Args: map[string]string{"device": "192.0.2.5", "link": "auto"}, Next: r.time.Add(time.Hour).UnixMilli(), Back: true}); err != nil {
 		t.Fatal(err)
 	}

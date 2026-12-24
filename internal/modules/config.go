@@ -115,7 +115,7 @@ func (c *Config) check() error {
 		if len(seen) == 1 {
 			return errors.New("links: no links")
 		}
-		if !ValidPreference(c.Links.Prefer, c.Links.Links) {
+		if !validPreference(c.Links.Prefer, c.Links.Links) {
 			return errors.New("links: prefer must map addresses to links listed here")
 		}
 	}

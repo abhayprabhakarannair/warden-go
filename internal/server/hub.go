@@ -221,7 +221,7 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 	hctx, done := context.WithTimeout(ctx, wire.Wait)
 	hello, err := wire.Read(hctx, c)
 	done()
-	if err != nil || hello.Type != wire.Hello || hello.Session == "" || len(hello.Session) > 64 || wire.CheckCommands(hello.Commands) != nil {
+	if err != nil || hello.Type != wire.Hello || hello.Session == "" || len(hello.Session) > 64 || wire.CheckCommands(&hello.Commands) != nil {
 		c.Close(websocket.StatusPolicyViolation, "expected hello")
 		return
 	}

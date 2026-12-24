@@ -84,9 +84,12 @@ var name = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,30}$`)
 // ValidName reports whether s can name an agent, a user, a link or a machine.
 func ValidName(s string) bool { return name.MatchString(s) }
 
-// CheckCommands reports whether an agent may offer these: at most 32, and no name twice.
-func CheckCommands(list []CmdSpec) error {
-	if len(list) > 32 {
+// CheckCommands tidies what an agent offers and reports whether it may: at most 32, and no name twice.
+func CheckCommands(list *[]CmdSpec) error {
+	if err := Tidy(list); err != nil {
+		return err
+	}
+	if len(*list) > 32 {
 		return errors.New("too many commands")
 	}
 	seen := map[string]bool{}
@@ -95,7 +98,7 @@ func CheckCommands(list []CmdSpec) error {
 		seen[kind+" "+name] = true
 		return was
 	}
-	for _, c := range list {
+	for _, c := range *list {
 		bad := twice("", c.Name)
 		for _, a := range c.Args {
 			bad = bad || twice(c.Name, a.Name)
@@ -107,7 +110,7 @@ func CheckCommands(list []CmdSpec) error {
 			return errors.New("something twice in command " + strconv.Quote(c.Name))
 		}
 	}
-	return Tidy(&list)
+	return nil
 }
 
 // Check validates args against the spec and returns what is wrong, or "".

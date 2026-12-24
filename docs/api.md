@@ -20,4 +20,4 @@ JSON over HTTPS. Log in with HTTP Basic, best as a user of its own: `wardend use
 | `GET /metrics` | the latest readings for Prometheus |
 | `GET /healthz` | no login; 200 if the database answers |
 
-Errors are `{"error": "…"}`, except for a path that doesn't exist: a plain 404. Times are epoch milliseconds.
+Errors are `{"error": "…"}`, except where no handler is reached, which is plain text: 404 for a path that doesn't exist, 405 for a wrong method, 403 for a request from another site. Times are epoch milliseconds.

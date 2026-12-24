@@ -2,6 +2,7 @@ package modules
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/abhayprabhakarannair/warden-go/internal/agent"
@@ -35,14 +36,11 @@ func (p *Power) command(name, verb string) agent.Command {
 		CmdSpec: wire.CmdSpec{Name: name},
 		Run: func(context.Context, map[string]string) (string, error) {
 			if p.DryRun {
-				return "dry run: would " + verb, nil
+				return "", errors.New("nothing done: this is a dry run (dry_run in its configuration)")
 			}
 			return verb + " requested", nil
 		},
 		After: func(ctx context.Context) {
-			if p.DryRun {
-				return
-			}
 			p.Leave(name)
 			time.Sleep(300 * time.Millisecond) // for the goodbye to go out; losing it only costs the reason
 			// Nobody may be at the machine to clear an inhibitor, so none is asked.

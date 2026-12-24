@@ -27,7 +27,7 @@ type fakeRouter struct {
 }
 
 func newRouter(t *testing.T) *fakeRouter {
-	f := &fakeRouter{t: t, now: time.Unix(1e9, 0), reserved: map[string]string{"192.0.2.5": "tv", "192.0.2.6": "pc"}}
+	f := &fakeRouter{t: t, now: time.Unix(1e9, 0), reserved: map[string]string{"192.0.2.5": "tv", "192.0.2.6": "pc", "198.51.100.1": "elsewhere"}}
 	f.rules = []string{"1310: from all fwmark 0x80000/0xff0000 lookup main", "2001: from all fwmark 0x100/0x3f00 lookup 1"}
 	f.Helper = &router.Helper{
 		Host: &house.Host{Root: t.TempDir(), Now: func() time.Time { return f.now }, Run: f.run},

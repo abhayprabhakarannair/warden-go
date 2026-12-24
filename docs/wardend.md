@@ -34,4 +34,4 @@ To restore, put the copy in place of `wardend.db`, without the old `-wal` and `-
     podman unshare sh -c 'cd "$1" && cat > wardend.db && rm -f wardend.db-wal wardend.db-shm' sh "$(podman volume inspect wardend -f '{{.Mountpoint}}')" < copy.db
     systemctl --user start wardend
 
-It keeps readings by the minute for a month, by the hour for 400 days, and events and commands for 400 days. Bytes per link and day are kept for good: three links make a thousand small rows a year.
+It keeps readings by the minute for a month, by the hour for 400 days, and events and commands for 400 days, of events the last 20,000 of each agent. Bytes per link and day are kept for good: three links make a thousand small rows a year.

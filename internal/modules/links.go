@@ -27,15 +27,15 @@ type Links struct {
 	Prefer map[string]string // address -> link tried first, as set in mwan3
 	Helper func(router.Request) (router.Reply, error)
 
-	watch    map[string]*watch
-	counted  time.Time
-	degraded []string
+	watch   map[string]*watch
+	counted time.Time
 }
 
 const (
-	window       = time.Minute
+	window       = 3 * time.Minute // at a ping every 2 s, two lost in a minute are only chance
 	minSamples   = 20
-	minLost      = 3   // enough to go by, however few the samples
+	minLost      = 3 // enough to go by, however few the samples; fewer never make a link bad
+	deadRun      = 3
 	badLoss      = 5.0 // %
 	goodLoss     = 2.0
 	badLatency   = 300 // ms
@@ -101,7 +101,7 @@ func (l *Links) Poll(context.Context) (any, error) {
 		l.counted = now
 	}
 	out := wire.Links{Links: []wire.Link{}, Prefer: l.Prefer}
-	l.degraded = l.degraded[:0]
+	var degraded []string
 	for _, k := range l.Links {
 		w := l.watch[k.Name]
 		status := router.Status(l.Host, k)
@@ -121,7 +121,7 @@ func (l *Links) Poll(context.Context) (any, error) {
 			l.count(k, w, elapsed)
 		}
 		if w.degraded {
-			l.degraded = append(l.degraded, k.Name)
+			degraded = append(degraded, k.Name)
 		}
 		if status == "online" && out.Active == "" {
 			out.Active = k.Name
@@ -135,12 +135,12 @@ func (l *Links) Poll(context.Context) (any, error) {
 	if l.Helper == nil {
 		return out, nil
 	}
-	reply, err := l.Helper(router.Request{Op: router.OpReport, Degraded: l.degraded})
+	reply, err := l.Helper(router.Request{Op: router.OpReport, Degraded: degraded})
 	out.Routes, out.CanRoute = reply.Routes, err == nil
 	return out, err
 }
 
-// quality takes in the pings mwan3track made since the last poll, then judges the last minute.
+// quality takes in the pings mwan3track made since the last poll, then judges the last few minutes.
 func (l *Links) quality(k router.Link, w *watch, now time.Time) (loss, latency *float64) {
 	l.pings(k, w, now)
 	if w.status != "online" {
@@ -149,7 +149,7 @@ func (l *Links) quality(k router.Link, w *watch, now time.Time) (loss, latency *
 	}
 	loss, latency, clean := best(w.samples)
 	if loss == nil {
-		// Too little to go by. A lost ping takes seconds, so a very bad link gives few samples: only a minute without a
+		// Too little to go by. A lost ping takes seconds, so a very bad link gives few samples: only a while without a
 		// loss, or without any ping, ends it.
 		l.recover(k, w, now, clean, map[string]any{"link": k.Name})
 		return nil, nil
@@ -199,10 +199,10 @@ func best(samples map[string][]sample) (loss, latency *float64, clean bool) {
 			}
 		}
 		clean = clean && lost == 0
-		if len(list) < minSamples && lost < minLost {
+		pct := agent.Round(100*float64(lost)/max(1, float64(len(list))), 1)
+		if lost < minLost && (len(list) < minSamples || pct >= badLoss) {
 			continue
 		}
-		pct := agent.Round(100*float64(lost)/float64(len(list)), 1)
 		var median *float64
 		if len(times) > 0 {
 			slices.Sort(times)
@@ -215,29 +215,33 @@ func best(samples map[string][]sample) (loss, latency *float64, clean bool) {
 	return loss, latency, clean
 }
 
-// alive is what a target said, without the losses at either end during which another target answered: then it was the
-// target that was dead, not the link.
+// alive is what a target said, without the times it was dead while another target answered: then it was not the link. A
+// bad link lets pings through in between, so only a run of losses counts as being dead, or one that may still go on.
 func alive(samples map[string][]sample, file string) []sample {
 	list := samples[file]
-	answered := func(from, to time.Time) bool {
-		for other, more := range samples {
-			if other != file && slices.ContainsFunc(more, func(s sample) bool { return s.ok && !s.at.Before(from) && !s.at.After(to) }) {
-				return true
-			}
+	var out []sample
+	for from := 0; from < len(list); {
+		to := from
+		for to < len(list) && !list[to].ok {
+			to++
 		}
-		return false
+		if to == from {
+			out = append(out, list[from])
+			from++
+			continue
+		}
+		other := false
+		for name, more := range samples {
+			other = other || name != file && slices.ContainsFunc(more, func(s sample) bool {
+				return s.ok && !s.at.Before(list[from].at) && (to == len(list) || !s.at.After(list[to].at))
+			})
+		}
+		if !other || to-from < deadRun && from > 0 && to < len(list) {
+			out = append(out, list[from:to]...)
+		}
+		from = to
 	}
-	if n := slices.IndexFunc(list, func(s sample) bool { return s.ok }); n > 0 && answered(list[0].at, list[n].at) {
-		list = list[n:]
-	}
-	n := len(list)
-	for n > 0 && !list[n-1].ok {
-		n--
-	}
-	if n < len(list) && answered(list[n].at, list[len(list)-1].at.Add(window)) {
-		list = list[:n]
-	}
-	return list
+	return out
 }
 
 // pings reads TRACK_<ip>, which mwan3track rewrites every round, and LATENCY_<ip> beside it, and forgets old samples.
@@ -293,8 +297,8 @@ func rate(bytes uint64, over time.Duration) *float64 {
 	return &r
 }
 
-// ValidPreference reports whether p maps canonical addresses to known links.
-func ValidPreference(p map[string]string, links []router.Link) bool {
+// validPreference reports whether p maps canonical addresses to known links.
+func validPreference(p map[string]string, links []router.Link) bool {
 	for ip, name := range p {
 		a, err := netip.ParseAddr(ip)
 		if err != nil || a.String() != ip || !slices.ContainsFunc(links, func(k router.Link) bool { return k.Name == name }) {

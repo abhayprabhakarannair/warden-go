@@ -14,7 +14,7 @@
 
 **Traffic is counted by the control plane** from the router's plain counters, so the router needs no database. A counter that went down means a reboot. Traffic between the last report and a reboot is not counted. What went by while `wardend` was off counts for the day it is back, so on the day a billing month begins it can land in the wrong one.
 
-**mwan3 only knows up and down.** Loss and latency come from its own tracking pings over the last minute. A link gets "bad" at 5 % loss or 300 ms and good again after a minute at 2 % and 200 ms or better, so it doesn't flap. A ping target that is dead while another answers doesn't count against the link.
+**mwan3 only knows up and down.** Loss and latency come from its own tracking pings over the last three minutes. A link gets "bad" at 5 % loss, of at least three pings, or 300 ms, and good again after a minute at 2 % and 200 ms or better. That way 1 % loss rarely counts and 6 % nearly always does, without much back and forth. A ping target that is dead while another answers doesn't count against the link.
 
 **Every token and password for `wardend` is made by it**, with 128 random bits or more. That makes a plain hash enough to store them, and there is nothing to gain from guessing passwords.
 
@@ -22,7 +22,7 @@
 
 | Takes over | Can | Can't |
 | --- | --- | --- |
-| an agent's token | report nonsense as that machine, a list of machines it claims to wake included, so that the page's Wake button may go to it; receive the commands meant for it; send you up to 20 false alerts an hour | see or command other machines, or keep their alerts from you |
+| an agent's token | report nonsense as that machine, a list of machines it claims to wake included, so that the page's Wake button may go to it; receive the commands meant for it; send you up to about 120 false alerts a day | see or command other machines, or keep their alerts from you |
 | the agent on the router | that, plus wake machines and move reserved devices between the house's own links | become root through the helper: it takes three requests, and runs `ip` and `conntrack` only with an address of the LAN and a table of mwan3 |
 | a backup or the database file | see everything recorded, devices included | log in or act as an agent: it holds only hashes |
 | the agent on the PC | that, plus turn the PC off, if polkit allows it | |
@@ -33,4 +33,4 @@ The page has a strict Content-Security-Policy and shows names from the LAN only 
 
 ## Adding a module
 
-A type in `internal/modules` with `Name`, `Every` and `Poll`, and `Commands` if it does things; a section in `config.go`; and what it reports as a type in `internal/wire/state.go`, because the control plane takes nothing it doesn't know. To make alerts or charts of it, add it to `conditions` and `measure` in `internal/server/watch.go`; to show it, to `web/src`.
+A type in `internal/modules` with `Name`, `Every` and `Poll`, and `Commands` if it does things; a section in `config.go`; and what it reports as a type in `internal/wire/state.go`, because the control plane takes nothing it doesn't know. To make alerts or charts of it, add it to `conditions`, `source` (so that an alert stays while the module can't be read) and `measure` in `internal/server`; to show it, to `web/src`.

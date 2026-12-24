@@ -27,7 +27,7 @@ A section that is there is on; leave out what you don't have. A misspelt key is 
 
 - `links`: in failover order. `interface` is the name in `/etc/config/mwan3`, `device` the one in `/sys/class/net` whose bytes are counted. `prefer` only tells the page which devices mwan3 itself sends over another link first.
 - `links.helper`: the socket of the root helper. Without it devices can't be moved to another link, and `devices` can't read the reservations.
-- Latency needs `option check_quality '1'` on mwan3's interfaces; loss works without. Both are over the last minute, so give the interfaces `option interval '2'` and `option timeout '2'` for them to mean much: the defaults, 10 and 4, make few pings.
+- Latency needs `option check_quality '1'` on mwan3's interfaces; loss works without. Both are over the last three minutes, so give the interfaces `option interval '2'` and `option timeout '2'` for them to mean much: the defaults, 10 and 4, make few pings.
 - `devices.access_point`: an OpenWrt access point that tells who is on Wi-Fi. It needs the packages `rpcd`, `uhttpd` and `uhttpd-mod-ubus`, and a login that may do no more than this, in `/usr/share/rpcd/acl.d/warden.json`:
 
       { "warden": { "read": { "ubus": { "hostapd.*": ["get_clients"] } } } }
