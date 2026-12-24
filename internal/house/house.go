@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -74,12 +75,25 @@ func run(ctx context.Context, argv ...string) (string, error) {
 	return stdout.String(), nil
 }
 
-// Cut keeps an error message short enough to store and show.
+// Cut makes an error message one line, short enough to store and show.
 func Cut(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
 	if r := []rune(s); len(r) > 200 {
 		return string(r[:200])
 	}
 	return s
+}
+
+var started = time.Now()
+
+// Uptime is how long the machine has been running, time asleep included.
+func (h *Host) Uptime() time.Duration {
+	raw, _ := h.Read("/proc/uptime")
+	first, _, _ := strings.Cut(raw, " ")
+	if s, err := strconv.ParseFloat(first, 64); err == nil {
+		return time.Duration(s * float64(time.Second))
+	}
+	return time.Since(started)
 }
 
 // ping sends one echo over an unprivileged ICMP socket, which needs net.ipv4.ping_group_range to cover our group.

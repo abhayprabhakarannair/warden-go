@@ -12,9 +12,11 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/abhayprabhakarannair/warden-go/internal/house"
+	"github.com/abhayprabhakarannair/warden-go/internal/wire"
 )
 
 // Devices is everything on the LAN: the router's neighbour table, named by DHCP and, with an access point, told
@@ -27,19 +29,25 @@ type Devices struct {
 	// Reserved lists the DHCP reservations, address to name.
 	Reserved func(context.Context) (map[string]string, error)
 
-	last   []device
+	last   []wire.Device
 	polled bool
-	onWifi map[string]bool // MACs ever seen on Wi-Fi
+	known  map[string]seen // by MAC
+
+	told    int // joined and left since quietAt
+	quietAt time.Time
 }
 
-type device struct {
-	IP       string `json:"ip"`
-	Name     string `json:"name,omitempty"`
-	Reserved bool   `json:"reserved,omitempty"`
-	Link     string `json:"link,omitempty"` // wifi, wired; empty when the access point can't be asked
-	Band     string `json:"band,omitempty"`
-	Signal   int    `json:"signal,omitempty"` // dBm
+type seen struct {
+	dev wire.Device
+	at  time.Time
 }
+
+const (
+	linger     = time.Minute // a phone that dozes off for a moment hasn't left
+	maxDevices = 256
+	// Someone on the LAN can make up any number of machines. The outbox has to keep room for what matters.
+	maxTold = 30 // an hour
+)
 
 func (d *Devices) Name() string         { return "devices" }
 func (d *Devices) Every() time.Duration { return 5 * time.Second }
@@ -93,42 +101,75 @@ func (d *Devices) Poll(ctx context.Context) (any, error) {
 	if d.AP != nil {
 		stations, apErr = d.AP.Stations(ctx)
 	}
-	if d.onWifi == nil {
-		d.onWifi = map[string]bool{}
+	if d.known == nil {
+		d.known = map[string]seen{}
 	}
-	list := []device{}
+	// The kernel may keep the entry of a machine that left for ever, and only asks again when something is sent there.
+	var wg sync.WaitGroup
+	asked := 0
+	now := d.Host.Now()
+	for mac, n := range best {
+		if _, wifi := stations[mac]; n.stale && !wifi && asked < 32 {
+			asked++
+			wg.Go(func() { d.Host.Ping(ctx, n.ip.String()) }) // the answer shows in the table next time
+		}
+	}
+	wg.Wait()
 	for mac, n := range best {
 		ip := n.ip.String()
-		dev := device{IP: ip, Name: cmp.Or(reserved[ip], leases[ip])}
+		dev := wire.Device{IP: ip, Name: wire.Clean(cmp.Or(reserved[ip], leases[ip]), 40)}
 		_, dev.Reserved = reserved[ip]
+		old := d.known[mac]
 		if stations != nil {
 			s, wifi := stations[mac]
 			switch {
 			case wifi:
-				d.onWifi[mac] = true
 				dev.Link, dev.Band, dev.Signal = "wifi", s.band, s.signal
-			case d.onWifi[mac] && n.stale:
-				continue // a phone that left: the table remembers it for minutes, the access point doesn't
+			case n.stale && old.dev.Link == "wifi":
+				continue // a phone that left
+			case n.stale:
+				dev.Link = old.dev.Link // "" if it wasn't there before: could be a phone that left, too
 			default:
 				dev.Link = "wired"
 			}
 		}
-		list = append(list, dev)
+		d.known[mac] = seen{dev, now}
 	}
-	slices.SortFunc(list, func(a, b device) int {
+	list := []wire.Device{}
+	for mac, k := range d.known {
+		if now.Sub(k.at) >= linger {
+			delete(d.known, mac)
+			continue
+		}
+		if !slices.ContainsFunc(list, func(o wire.Device) bool { return o.IP == k.dev.IP }) {
+			list = append(list, k.dev)
+		}
+	}
+	slices.SortFunc(list, func(a, b wire.Device) int {
 		return netip.MustParseAddr(a.IP).Compare(netip.MustParseAddr(b.IP))
 	})
+	if len(list) > maxDevices {
+		list = list[:maxDevices]
+	}
 	d.compare(list)
 	d.last, d.polled = list, true
 	if apErr != nil {
 		apErr = fmt.Errorf("access point: %w", apErr)
 	}
-	return map[string]any{"devices": list}, apErr
+	return wire.Devices{Devices: list}, apErr
 }
 
 // compare emits who came and went, and holds signal still while it only flickers.
-func (d *Devices) compare(list []device) {
-	before := map[string]device{}
+func (d *Devices) compare(list []wire.Device) {
+	if now := d.Host.Now(); now.Sub(d.quietAt) >= time.Hour {
+		d.told, d.quietAt = 0, now
+	}
+	tell := func(kind string, dev wire.Device) {
+		if d.told++; d.told <= maxTold {
+			d.Emit(kind, map[string]any{"ip": dev.IP, "name": dev.Name})
+		}
+	}
+	before := map[string]wire.Device{}
 	for _, dev := range d.last {
 		before[dev.IP] = dev
 	}
@@ -136,7 +177,7 @@ func (d *Devices) compare(list []device) {
 		old, had := before[dev.IP]
 		delete(before, dev.IP)
 		if !had && d.polled {
-			d.Emit("device_joined", map[string]any{"ip": dev.IP, "name": dev.Name})
+			tell("device_joined", dev)
 		}
 		if had && old.Signal != 0 && dev.Signal != 0 && old.Band == dev.Band && max(old.Signal-dev.Signal, dev.Signal-old.Signal) < 5 {
 			list[i].Signal = old.Signal
@@ -144,7 +185,7 @@ func (d *Devices) compare(list []device) {
 	}
 	for _, dev := range d.last {
 		if _, gone := before[dev.IP]; gone {
-			d.Emit("device_left", map[string]any{"ip": dev.IP, "name": dev.Name})
+			tell("device_left", dev)
 		}
 	}
 }
@@ -198,7 +239,7 @@ func Reservations(ctx context.Context, h *house.Host) (map[string]string, error)
 // AccessPoint asks an OpenWrt access point who is on its Wi-Fi, over rpcd's JSON-RPC. The login needs only
 // `hostapd.*` `get_clients`.
 type AccessPoint struct {
-	URL, User, Password string
+	URL, User, PasswordFile string // read at each login, so it can be replaced any time
 
 	session string
 	client  http.Client
@@ -225,10 +266,14 @@ func (a *AccessPoint) Stations(ctx context.Context) (map[string]station, error) 
 
 func (a *AccessPoint) stations(ctx context.Context) (map[string]station, error) {
 	if a.session == "" {
+		password, err := Secret(a.PasswordFile)
+		if err != nil {
+			return nil, err
+		}
 		var login struct {
 			Session string `json:"ubus_rpc_session"`
 		}
-		err := a.call(ctx, strings.Repeat("0", 32), "session", "login", map[string]string{"username": a.User, "password": a.Password}, &login)
+		err = a.call(ctx, strings.Repeat("0", 32), "session", "login", map[string]string{"username": a.User, "password": password}, &login)
 		if err != nil {
 			return nil, err
 		}

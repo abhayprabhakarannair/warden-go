@@ -5,9 +5,13 @@
 <meta name="color-scheme" content="light dark">
 <title>Warden</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.js"></script>
 <div id="app"><noscript>This page needs JavaScript.</noscript></div>
 <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
-<div id="toast" role="status" aria-live="polite"></div>
+<div id="toast" role="status" popover="manual"></div>
 </html>

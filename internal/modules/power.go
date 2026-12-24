@@ -15,18 +15,19 @@ type Power struct {
 	Emit   Emit
 	Leave  func(reason string)
 	DryRun bool
+	Awake  bool // it is meant to be always on, so it can't be put to sleep
 }
 
 func (p *Power) Name() string                      { return "power" }
 func (p *Power) Every() time.Duration              { return time.Hour }
-func (p *Power) Poll(context.Context) (any, error) { return map[string]any{"dry_run": p.DryRun}, nil }
+func (p *Power) Poll(context.Context) (any, error) { return wire.Power{}, nil }
 
 func (p *Power) Commands() []agent.Command {
-	return []agent.Command{
-		p.command(wire.ByeSuspend, "suspend"),
-		p.command(wire.ByeReboot, "reboot"),
-		p.command(wire.ByeOff, "poweroff"),
+	list := []agent.Command{p.command(wire.ByeReboot, "reboot"), p.command(wire.ByeOff, "poweroff")}
+	if !p.Awake {
+		list = append(list, p.command(wire.Suspend, "suspend"))
 	}
+	return list
 }
 
 func (p *Power) command(name, verb string) agent.Command {

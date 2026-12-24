@@ -29,7 +29,8 @@ type Config struct {
 	} `json:"system"`
 	Sensors *struct{} `json:"sensors"`
 	Power   *struct {
-		DryRun bool `json:"dry_run"`
+		DryRun   bool `json:"dry_run"`
+		AlwaysOn bool `json:"always_on"` // can't be put to sleep, and its silence is an alert
 	} `json:"power"`
 	UPS *struct {
 		Name string `json:"name"`
@@ -97,8 +98,7 @@ func (c *Config) check() error {
 	}
 	if c.Links != nil {
 		seen := map[string]bool{router.Auto: true}
-		for i := range c.Links.Links {
-			l := &c.Links.Links[i]
+		for _, l := range c.Links.Links {
 			if !wire.ValidName(l.Name) || seen[l.Name] {
 				return fmt.Errorf("links: name %q is invalid or used twice", l.Name)
 			}
@@ -110,9 +110,6 @@ func (c *Config) check() error {
 			}
 			if l.CapGB < 0 || l.CycleDay < 0 || l.CycleDay > 28 {
 				return fmt.Errorf("links: %s: cap_gb can't be negative and cycle_day must be 1 to 28", l.Name)
-			}
-			if l.Table == 0 {
-				l.Table = i + 1
 			}
 		}
 		if len(seen) == 1 {
@@ -151,6 +148,20 @@ func Secret(path string) (string, error) {
 	return s, nil
 }
 
+// CheckSecrets reports secrets that can't be read. The agent runs without the access point's; its module then says so.
+func (c *Config) CheckSecrets() error {
+	files := []string{c.TokenFile}
+	if c.Devices != nil && c.Devices.AP != nil {
+		files = append(files, c.Devices.AP.PasswordFile)
+	}
+	var errs error
+	for _, f := range files {
+		_, err := Secret(f)
+		errs = errors.Join(errs, err)
+	}
+	return errs
+}
+
 // FromHelper gets the reservations from the router helper.
 func FromHelper(ask func(router.Request) (router.Reply, error)) func(context.Context) (map[string]string, error) {
 	return func(context.Context) (map[string]string, error) {
@@ -179,11 +190,7 @@ func (c *Config) Build(a *agent.Agent, h *house.Host) error {
 			m.Reserved = FromHelper(router.Client(c.Links.Helper))
 		}
 		if ap := c.Devices.AP; ap != nil {
-			password, err := Secret(ap.PasswordFile)
-			if err != nil {
-				return fmt.Errorf("access point: %w", err)
-			}
-			m.AP = &AccessPoint{URL: ap.URL, User: ap.User, Password: password}
+			m.AP = &AccessPoint{URL: ap.URL, User: ap.User, PasswordFile: ap.PasswordFile}
 		}
 		list = append(list, m)
 	}
@@ -200,7 +207,7 @@ func (c *Config) Build(a *agent.Agent, h *house.Host) error {
 		list = append(list, &UPS{Emit: a.Emit, UPS: c.UPS.Name, Addr: c.UPS.Addr})
 	}
 	if c.Power != nil {
-		list = append(list, &Power{Host: h, Emit: a.Emit, Leave: a.Leave, DryRun: c.Power.DryRun})
+		list = append(list, &Power{Host: h, Emit: a.Emit, Leave: a.Leave, DryRun: c.Power.DryRun, Awake: c.Power.AlwaysOn})
 	}
 	if len(list) == 0 {
 		return errors.New("no modules configured")

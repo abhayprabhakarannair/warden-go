@@ -10,6 +10,8 @@ const (
 	keepMinutes = 31 * 24 * time.Hour
 	keepHours   = 400 * 24 * time.Hour
 	keepLogs    = 400 * 24 * time.Hour
+	keepEvents  = 20_000 // of one agent
+	maxSeries   = 500    // of one agent
 )
 
 type seriesKey struct{ agent, metric string }
@@ -21,7 +23,10 @@ type mean struct {
 
 type countKey struct{ agent, link string }
 
-type count struct{ rx, tx uint64 }
+type count struct {
+	device string // another one has another counter
+	rx, tx uint64
+}
 
 // saveMinute writes one minute's averages and the traffic since the last time, all or nothing: the traffic is a
 // difference to the counters stored with it, so a crash in between neither loses nor doubles any.
@@ -29,7 +34,13 @@ func (s *Store) saveMinute(now time.Time, means map[seriesKey]mean, counts map[c
 	return s.tx(func(tx *sql.Tx) error {
 		t := now.Truncate(time.Minute).UnixMilli()
 		for k, m := range means {
-			var id int64
+			var id, n int64
+			// Names of series come from agents, and one could go on making up new ones.
+			if err := tx.QueryRow("SELECT count(*) FROM series WHERE agent = ? AND metric <> ?", k.agent, k.metric).Scan(&n); err != nil {
+				return err
+			} else if n >= maxSeries {
+				continue
+			}
 			if err := tx.QueryRow(`INSERT INTO series (agent, metric) VALUES (?, ?)
 				ON CONFLICT DO UPDATE SET metric = metric RETURNING id`, k.agent, k.metric).Scan(&id); err != nil {
 				return err
@@ -40,15 +51,15 @@ func (s *Store) saveMinute(now time.Time, means map[seriesKey]mean, counts map[c
 		}
 		for k, c := range counts {
 			var was count
-			err := tx.QueryRow("SELECT rx, tx FROM counters WHERE agent = ? AND link = ?", k.agent, k.link).Scan(&was.rx, &was.tx)
+			err := tx.QueryRow("SELECT device, rx, tx FROM counters WHERE agent = ? AND link = ?", k.agent, k.link).Scan(&was.device, &was.rx, &was.tx)
 			if err != nil && err != sql.ErrNoRows {
 				return err
 			}
-			if _, e := tx.Exec("INSERT OR REPLACE INTO counters VALUES (?, ?, ?, ?)", k.agent, k.link, int64(c.rx), int64(c.tx)); e != nil {
+			if _, e := tx.Exec("INSERT OR REPLACE INTO counters VALUES (?, ?, ?, ?, ?)", k.agent, k.link, c.device, int64(c.rx), int64(c.tx)); e != nil {
 				return e
 			}
 			rx, tx1 := since(was.rx, c.rx), since(was.tx, c.tx)
-			if err == sql.ErrNoRows || rx+tx1 == 0 { // the first count is a starting point, not traffic
+			if err == sql.ErrNoRows || was.device != c.device || rx+tx1 == 0 { // the first count is a starting point, not traffic
 				continue
 			}
 			if _, err := tx.Exec(`INSERT INTO usage VALUES (?, ?, ?, ?, ?)
@@ -83,6 +94,8 @@ func (s *Store) tidy(now time.Time) error {
 			{"DELETE FROM minutes WHERE t < ?", []any{now.Add(-keepMinutes).UnixMilli()}},
 			{"DELETE FROM hours WHERE t < ?", []any{now.Add(-keepHours).UnixMilli()}},
 			{"DELETE FROM events WHERE at < ?", []any{now.Add(-keepLogs).UnixMilli()}},
+			{`DELETE FROM events WHERE id IN (SELECT id FROM
+				(SELECT id, row_number() OVER (PARTITION BY agent ORDER BY at DESC, id DESC) AS n FROM events) WHERE n > ?)`, []any{keepEvents}},
 			{"DELETE FROM commands WHERE at < ?", []any{now.Add(-keepLogs).UnixMilli()}},
 			{"DELETE FROM alerts WHERE closed > 0 AND closed < ?", []any{now.Add(-keepLogs).UnixMilli()}},
 		} {

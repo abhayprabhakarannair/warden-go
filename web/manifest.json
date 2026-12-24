@@ -1,0 +1,1 @@
+{ "name": "Warden", "short_name": "Warden", "display": "standalone", "start_url": "./", "background_color": "#191919", "theme_color": "#191919", "icons": [{ "src": "icon.png", "sizes": "192x192", "type": "image/png" }, { "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml" }] }

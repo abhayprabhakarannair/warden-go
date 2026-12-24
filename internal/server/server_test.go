@@ -48,7 +48,11 @@ func newRig(t *testing.T, conf Config) *rig {
 func (r *rig) put(module, data string) *Agent {
 	a := r.agents["router"]
 	a.Online, a.Reason = true, ""
-	a.Modules[module] = Module{Data: json.RawMessage(data), At: r.time.UnixMilli()}
+	v, err := wire.DecodeState(module, json.RawMessage(data))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	a.Modules[module] = Module{Data: v, At: r.time.UnixMilli()}
 	return a
 }
 
@@ -139,14 +143,58 @@ func TestAlerts(t *testing.T) {
 	}
 }
 
-func TestSleepingPCIsNoAlert(t *testing.T) {
+func TestSilence(t *testing.T) {
+	sleeps := []wire.CmdSpec{{Name: "suspend"}}
+	for _, c := range []struct {
+		name, reason string
+		commands     []wire.CmdSpec
+		after        time.Duration
+		want         string
+	}{
+		{"cut off", "lost", nil, 3 * time.Minute, "offline=critical"},
+		{"a PC someone turned off", "lost", sleeps, time.Hour, ""},
+		{"turned off on purpose", "shutdown", nil, time.Hour, ""},
+		{"restarting", "reboot", nil, 5 * time.Minute, ""},
+		{"hung while restarting", "reboot", sleeps, 15 * time.Minute, "offline=critical"},
+		{"being updated", "stop", nil, 5 * time.Minute, ""},
+		{"stopped and forgotten", "stop", nil, 15 * time.Minute, "offline=critical"},
+		{"a PC shutting down", "stop", sleeps, time.Hour, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t, Config{})
+			// What another agent says about it doesn't matter.
+			r.store.AddAgent("pc")
+			r.syncAgents()
+			r.agents["pc"].Modules["wake"] = Module{Data: &wire.Wake{Machines: []wire.Machine{{Name: "router"}}}}
+			a := r.agents["router"]
+			a.Reason, a.Commands = c.reason, c.commands
+			r.wait(c.after)
+			r.expect(c.want)
+		})
+	}
+}
+
+func TestUnreadableIsNotOver(t *testing.T) {
 	r := newRig(t, Config{})
-	r.store.AddAgent("pc")
-	r.syncAgents()
-	r.put("wake", `{"machines":[{"name":"pc","power":"off"}]}`)
-	r.agents["pc"].Reason = "lost" // someone pulled the plug
+	a := r.put("ups", `{"status":"battery"}`)
+	r.wait(time.Minute)
+	r.expect("ups=warning")
+	m := a.Modules["ups"]
+	m.Error = "upsd: DATA-STALE"
+	a.Modules["ups"] = m
 	r.wait(10 * time.Minute)
+	r.expect("module:ups=warning ups=warning")
+	r.put("ups", `{"status":"mains"}`)
+	r.wait(2 * time.Minute)
 	r.expect("")
+
+	// The agent reconnects: what it said before doesn't count until it says it again.
+	r.put("ups", `{"status":"battery"}`)
+	r.wait(time.Minute)
+	r.time = r.time.Add(time.Second)
+	a.Seen = r.time.UnixMilli()
+	r.wait(5 * time.Minute)
+	r.expect("ups=warning")
 }
 
 func TestAlertGetsWorse(t *testing.T) {
@@ -174,27 +222,72 @@ func TestAlertGetsWorse(t *testing.T) {
 	}
 }
 
-func TestFailedNotificationIsRetried(t *testing.T) {
-	fail, told := true, 0
-	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if fail {
-			w.WriteHeader(500)
-			return
+func TestNotifications(t *testing.T) {
+	var ntfy, webhook []string
+	ntfyCode, hookCode := 200, 200
+	a := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(ntfyCode)
+		if ntfyCode == 200 {
+			ntfy = append(ntfy, r.Header.Get("Title"))
 		}
-		told++
 	}))
-	defer hook.Close()
-	r := newRig(t, Config{Webhook: hook.URL})
+	defer a.Close()
+	b := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(hookCode)
+		var in Alert
+		json.NewDecoder(r.Body).Decode(&in)
+		if hookCode == 200 {
+			webhook = append(webhook, in.Text)
+		}
+	}))
+	defer b.Close()
+	r := newRig(t, Config{Ntfy: a.URL, Webhook: b.URL})
+	rounds := func(n int) {
+		for range n {
+			r.notify(t.Context())
+			r.time = r.time.Add(5 * time.Second)
+		}
+	}
+	expect := func(n, w int) {
+		t.Helper()
+		if len(ntfy) != n || len(webhook) != w {
+			t.Fatalf("ntfy %q, webhook %q", ntfy, webhook)
+		}
+	}
+
+	// One that is down doesn't make the other repeat itself, and gets everything later.
+	hookCode = 500
 	r.put("ups", `{"status":"low"}`)
 	r.wait(5 * time.Second)
-	if r.notify(t.Context()) == nil {
-		t.Fatal("no error")
+	rounds(20)
+	expect(1, 0)
+	hookCode = 200
+	rounds(60)
+	expect(1, 1)
+
+	// An alert that can't be delivered doesn't hold up the rest.
+	r.put("ups", `{"status":"mains"}`)
+	r.wait(2 * time.Minute)
+	ntfyCode = 400
+	rounds(1)
+	ntfyCode = 200
+	m := r.put("links", `{"active":"","links":[{"name":"one","status":"offline"}]}`)
+	m.Modules["devices"] = Module{Error: "ip: a\nb", At: r.time.UnixMilli()}
+	r.wait(10 * time.Minute)
+	rounds(1)
+	expect(4, 5)
+	for _, text := range ntfy {
+		if strings.ContainsAny(text, "\r\n") {
+			t.Fatalf("%q", text)
+		}
 	}
-	fail = false
-	r.notify(t.Context())
-	r.notify(t.Context())
-	if told != 1 {
-		t.Fatalf("told %d times", told)
+
+	// Set up later, it isn't told about the past.
+	r.store.db.Exec("UPDATE alerts SET webhook = 0, closed = ? WHERE closed > 0", r.time.Add(-48*time.Hour).UnixMilli())
+	webhook = nil
+	rounds(1)
+	if len(webhook) != 0 {
+		t.Fatalf("%q", webhook)
 	}
 }
 
@@ -225,8 +318,19 @@ func TestUsage(t *testing.T) {
 			t.Fatalf("step %d: %d, want %d", i, got, step.want)
 		}
 	}
+	r.put("links", "{}") // the link moves to another port, whose counter has long been running
+	port := r.agents["router"]
+	swap := func(dev string, rx uint64) int64 {
+		port.Modules["links"] = Module{At: r.time.UnixMilli(), Data: &wire.Links{Links: []wire.Link{{Name: "one", Status: "online", Device: dev, RxBytes: rx, CycleDay: 21}}}}
+		r.closeMinute(r.time)
+		return port.Usage["one"]
+	}
+	if got := swap("eth9", 9e12); got != 650 {
+		t.Fatalf("booked another port's past: %d", got)
+	}
+	swap("", 200)
 	r.time = time.Date(2030, 3, 21, 0, 1, 0, 0, time.UTC)
-	if got := minute("1150", "50"); got != 950 {
+	if got := minute("1150", "50"); got != 1000 {
 		t.Fatalf("new billing month: %d", got)
 	}
 	r.wait(time.Minute)
@@ -290,6 +394,9 @@ func TestCron(t *testing.T) {
 		{"0 0 31 * *", at("2030-02-01 00:00", kolkata), at("2030-03-31 00:00", kolkata)},
 		{"0 0 13 * 5", at("2030-01-01 00:00", kolkata), at("2030-01-04 00:00", kolkata)}, // either day field
 		{"30 2 * * *", at("2030-03-30 12:00", berlin), at("2030-04-01 02:30", berlin)},   // 02:30 doesn't exist on the 31st
+		{"30 2 * * *", at("2030-10-26 12:00", berlin), at("2030-10-27 01:30", berlin).Add(time.Hour)},
+		{"30 2 * * *", at("2030-10-27 01:30", berlin).Add(time.Hour), at("2030-10-28 02:30", berlin)}, // 02:30 comes twice on the 27th
+		{"30 * * * *", at("2030-10-27 01:30", berlin).Add(time.Hour), at("2030-10-27 01:30", berlin).Add(2 * time.Hour)},
 		{"0 0 29 2 *", at("2030-01-01 00:00", kolkata), at("2032-02-29 00:00", kolkata)},
 	} {
 		got, err := nextRun(c.expr, c.from)
@@ -328,6 +435,162 @@ func TestLateJobs(t *testing.T) {
 	}
 	if log, _ := r.store.Commands(1<<60, 10); len(log) != 0 {
 		t.Fatalf("a stale shutdown was sent: %+v", log)
+	}
+}
+
+func TestTheWayBack(t *testing.T) {
+	r := newRig(t, Config{})
+	a := r.agents["router"]
+	a.Commands = []wire.CmdSpec{{Name: "route", Args: []wire.ArgSpec{{Name: "device"}, {Name: "link", Options: []string{"auto", "two"}}}}}
+	plan := Job{Agent: "router", Name: "route", Args: map[string]string{"device": "192.0.2.5", "link": "two"}, Next: r.time.Add(time.Hour).UnixMilli()}
+	if err := r.AddJob(plan); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Route(t.Context(), "router", "192.0.2.5", "two", "me", time.Minute); err == nil {
+		t.Fatal("moved a device of an offline router")
+	}
+	if jobs, _ := r.store.Jobs(); len(jobs) != 1 || jobs[0].Back {
+		t.Fatalf("%+v", jobs) // no way back from where it never went, and the plan is still there
+	}
+
+	r.store.addJob(Job{Agent: "router", Name: "route", Args: map[string]string{"device": "192.0.2.5", "link": "auto"}, Next: r.time.UnixMilli(), Back: true})
+	r.time = r.time.Add(8 * 24 * time.Hour)
+	a.Online = true // but its connection is dead
+	failed := func() (n int) {
+		list, _ := r.store.Events("router", 1<<60, 100)
+		for _, e := range list {
+			if e.Kind == "job_failed" && strings.Contains(string(e.Data), "failed") {
+				n++
+			}
+		}
+		return n
+	}
+	for range 3 {
+		if err := r.runJobs(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			if jobs, _ := r.store.Jobs(); len(jobs) == 1 && jobs[0].Result != "" {
+				break
+			}
+		}
+		r.time = r.time.Add(backRetry)
+	}
+	jobs, _ := r.store.Jobs()
+	if len(jobs) != 1 || !jobs[0].Back || jobs[0].Next > r.time.UnixMilli() {
+		t.Fatalf("it gave up: %+v", jobs)
+	}
+	if n := failed(); n != 1 {
+		t.Fatalf("said %d times that it failed", n)
+	}
+}
+
+func TestWhatAnAgentCanSay(t *testing.T) {
+	r := newRig(t, Config{})
+	a := r.agents["router"]
+	a.Online = true
+	say := func(m wire.Message) {
+		t.Helper()
+		if err := r.handle(a, "s", m, r.time); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, m := range []wire.Message{
+		{Kind: "agent_token_created", Data: json.RawMessage(`{"by":"ann"}`)}, // only we say who did what
+		{Kind: "job_failed"},
+		{Kind: "link_down", Data: json.RawMessage(`"x"`)},
+		{Kind: "Bad kind"},
+		{Kind: "link_down", Data: json.RawMessage(`{"x":"` + strings.Repeat("x", 2000) + `"}`)},
+		{Kind: "link_down", Age: 60_000},
+		{Kind: "link_up", Age: -60_000},
+	} {
+		m.Type, m.Seq = wire.Event, uint64(i+1)
+		say(m)
+		say(m) // and once more, as after a lost ack
+	}
+	list, _ := r.store.Events("router", 1<<60, 100)
+	if len(list) != 2 || list[1].Kind != "link_down" || list[1].At != r.time.Add(-time.Minute).UnixMilli() || list[0].At != r.time.UnixMilli() {
+		t.Fatalf("%+v", list)
+	}
+
+	for data, ok := range map[string]bool{
+		`{"links":[{"name":"one","status":"online"}]}`:                             true,
+		`{"links":[{"name":"one","rx_bytes":18446744073709551615}]}`:               false,
+		`{"links":[{"name":"one","loss_pct":1e308}]}`:                              false,
+		`{"links":[{"name":{"onclick":"x"}}]}`:                                     false,
+		`{"links":[{"name":"a\nb"}]}`:                                              false,
+		`{"routes":{"<b>":{"link":"x"}}}`:                                          false,
+		`{"links":[` + strings.Repeat(`{"name":"one"},`, 300) + `{"name":"one"}]}`: false,
+		`{"links":"` + strings.Repeat("x", wire.MaxState) + `"}`:                   false,
+	} {
+		say(wire.Message{Type: wire.State, Module: "links", Data: json.RawMessage(data)})
+		if _, good := get[wire.Links](a, "links"); good != ok {
+			t.Errorf("%.80s: taken %v", data, good)
+		}
+	}
+	say(wire.Message{Type: wire.State, Module: "devices", Data: json.RawMessage(`{"devices":[{"ip":"192.0.2.5","name":"a\u202e\n\u0007b"}]}`)})
+	if d, ok := get[wire.Devices](a, "devices"); !ok || d.Devices[0].Name != "a   b" {
+		t.Fatalf("%+v", d)
+	}
+	say(wire.Message{Type: wire.State, Module: "constructor", Data: json.RawMessage(`1`)})
+	if len(a.Modules) != 2 {
+		t.Fatalf("%v", a.Modules)
+	}
+
+	var wait time.Duration
+	for range burst + 1 {
+		wait = a.spend(r.time)
+	}
+	if wait == 0 || a.spend(r.time.Add(time.Minute)) != 0 {
+		t.Fatal("an agent may flood us", wait)
+	}
+}
+
+func TestBounds(t *testing.T) {
+	r := newRig(t, Config{})
+	a := r.put("system", `{}`)
+	d := &wire.System{}
+	for i := range 200 {
+		d.Disks = append(d.Disks, wire.Disk{Mount: string(rune('a'+i%26)) + strings.Repeat("x", i), UsedPct: 99})
+	}
+	a.Modules["system"] = Module{Data: d, At: r.time.UnixMilli()}
+	r.wait(10 * time.Minute)
+	if open, _ := r.store.alerts("WHERE closed = 0"); len(open) != mostOpen {
+		t.Fatalf("%d alerts of one agent", len(open))
+	}
+	means := map[seriesKey]mean{}
+	for i := range maxSeries + 50 {
+		means[seriesKey{"router", strings.Repeat("m", i+1)}] = mean{1, 1}
+	}
+	r.store.saveMinute(r.time, means, nil)
+	var n int
+	r.store.db.QueryRow("SELECT count(*) FROM series").Scan(&n)
+	if n != maxSeries {
+		t.Fatalf("%d series", n)
+	}
+	r.store.db.Exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?) INSERT INTO events (agent, at, kind, data) SELECT 'router', ? + i, 'x', '{}' FROM n",
+		keepEvents+10, r.time.UnixMilli())
+	if err := r.store.tidy(r.time); err != nil {
+		t.Fatal(err)
+	}
+	r.store.db.QueryRow("SELECT count(*) FROM events").Scan(&n)
+	if n != keepEvents {
+		t.Fatalf("%d events", n)
+	}
+}
+
+func TestSeenSurvivesACrash(t *testing.T) {
+	r := newRig(t, Config{})
+	r.put("system", `{"load":[1]}`).Seen = r.time.UnixMilli()
+	r.time = r.time.Add(20 * 24 * time.Hour)
+	r.closeMinute(r.time)
+	again, err := New(r.store, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := again.agents["router"]
+	if a.Seen != r.time.UnixMilli() || a.Reason != "lost" || a.Modules["system"].Data.(*wire.System).Load[0] != 1 {
+		t.Fatalf("%+v", a)
 	}
 }
 

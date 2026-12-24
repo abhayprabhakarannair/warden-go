@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/abhayprabhakarannair/warden-go/internal/house"
+	"github.com/abhayprabhakarannair/warden-go/internal/wire"
 )
 
 // Link is one internet connection. Order in the configuration is failover order.
@@ -33,7 +34,6 @@ type Link struct {
 	Name      string `json:"name"`
 	Interface string `json:"interface"`           // mwan3's name
 	Device    string `json:"device"`              // network device, for counters
-	Table     int    `json:"table,omitempty"`     // mwan3's routing table: the interface's position in /etc/config/mwan3
 	CapGB     int    `json:"cap_gb,omitempty"`    // monthly allowance
 	CycleDay  int    `json:"cycle_day,omitempty"` // day of the month it starts over; 1 by default
 }
@@ -64,16 +64,10 @@ type Request struct {
 
 // Reply answers every request.
 type Reply struct {
-	Error  string           `json:"error,omitempty"`
-	Routes map[string]Route `json:"routes,omitempty"` // by address
+	Error  string                `json:"error,omitempty"`
+	Routes map[string]wire.Route `json:"routes,omitempty"` // by address
 
 	Reserved map[string]string `json:"reserved,omitempty"` // address to name
-}
-
-// Route is one device's chosen link. It is inactive, and the device on automatic, while that link is down or degraded.
-type Route struct {
-	Link   string `json:"link"`
-	Active bool   `json:"active"`
 }
 
 // Status is what mwan3 says about a link; it keeps no file for one it doesn't track.
@@ -81,11 +75,11 @@ func Status(h *house.Host, l Link) string {
 	s, err := h.Read(TrackDir + "/" + l.Interface + "/STATUS")
 	// mwan3track empties the file and then writes it. Taking that moment for an answer would drop the connections of
 	// every device on the link.
-	for range 5 {
+	for range 20 {
 		if err != nil || s != "" {
 			break
 		}
-		time.Sleep(2 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 		s, err = h.Read(TrackDir + "/" + l.Interface + "/STATUS")
 	}
 	switch {
@@ -93,6 +87,10 @@ func Status(h *house.Host, l Link) string {
 		return "down"
 	case s == "":
 		return "unknown"
+	case s == "disconnecting": // pings are failing, but until enough did, mwan3 goes on using the link
+		return "online"
+	case s == "connecting": // and the other way round
+		return "offline"
 	}
 	return s
 }
@@ -108,6 +106,7 @@ type Helper struct {
 	File     string // keeps choices over a restart of the helper; in RAM, so a reboot returns all to automatic
 
 	mu         sync.Mutex
+	tables     map[string]string // mwan3 interface -> its routing table
 	routes     map[string]string // address -> link
 	degraded   []string
 	reportedAt time.Time
@@ -181,11 +180,18 @@ func (h *Helper) route(ctx context.Context, device, link string) error {
 	if err != nil || ip.String() != device || !h.LAN.Contains(ip) {
 		return errors.New("not a LAN address: " + strconv.Quote(house.Cut(device)))
 	}
+	before := maps.Clone(h.routes)
 	if link == Auto { // for any address, so that a leftover can always be cleared
 		delete(h.routes, device)
 	} else {
-		if _, ok := h.link(link); !ok {
+		l, ok := h.link(link)
+		if !ok {
 			return errors.New("unknown link: " + strconv.Quote(house.Cut(link)))
+		}
+		if tables, err := h.readTables(ctx); err != nil {
+			return err
+		} else if tables[l.Interface] == "" {
+			return errors.New("mwan3 has no interface " + l.Interface)
 		}
 		reserved, err := h.Reserved(ctx)
 		if err != nil {
@@ -196,10 +202,12 @@ func (h *Helper) route(ctx context.Context, device, link string) error {
 		}
 		h.routes[device] = link
 	}
-	if err := h.save(); err != nil {
-		return err
+	err = errors.Join(h.save(), h.reconcile(ctx))
+	if err != nil && link != Auto { // who asked hears that it failed, so it mustn't happen later after all
+		h.routes = before
+		err = errors.Join(err, h.save())
 	}
-	return h.reconcile(ctx)
+	return err
 }
 
 func (h *Helper) usable(name string) bool {
@@ -208,10 +216,10 @@ func (h *Helper) usable(name string) bool {
 	return ok && Status(h.Host, l) == "online" && !(fresh && slices.Contains(h.degraded, name))
 }
 
-func (h *Helper) view() map[string]Route {
-	out := map[string]Route{}
+func (h *Helper) view() map[string]wire.Route {
+	out := map[string]wire.Route{}
 	for ip, link := range h.routes {
-		out[ip] = Route{Link: link, Active: h.usable(link)}
+		out[ip] = wire.Route{Link: link, Active: h.usable(link)}
 	}
 	return out
 }
@@ -237,14 +245,38 @@ func (h *Helper) reconcile(ctx context.Context) error {
 			}
 		}
 	}
+	if len(h.routes) > 0 {
+		tables, err := h.readTables(ctx)
+		if err != nil && h.tables == nil {
+			return err
+		} else if err == nil {
+			h.tables = tables
+		}
+	}
 	want := map[string]string{} // address -> table
 	for ip, name := range h.routes {
-		if h.usable(name) {
-			l, _ := h.link(name)
-			want[ip] = strconv.Itoa(l.Table)
+		l, _ := h.link(name)
+		if table := h.tables[l.Interface]; table != "" && h.usable(name) {
+			want[ip] = table
 		}
 	}
 	return h.apply(ctx, want)
+}
+
+// readTables works the routing tables out as mwan3 does: it numbers its interfaces in the order of its configuration,
+// counting those that are disabled or IPv6 too.
+func (h *Helper) readTables(ctx context.Context) (map[string]string, error) {
+	out, err := h.Host.Run(ctx, "uci", "show", "mwan3")
+	if err != nil {
+		return nil, err
+	}
+	tables := map[string]string{}
+	for line := range strings.Lines(out) { // mwan3.wan_fiber=interface
+		if name, ok := strings.CutSuffix(strings.TrimSpace(line), "=interface"); ok {
+			tables[strings.TrimPrefix(name, "mwan3.")] = strconv.Itoa(len(tables) + 1)
+		}
+	}
+	return tables, nil
 }
 
 type rule struct{ ip, table string }
@@ -331,17 +363,22 @@ func (h *Helper) Run(ctx context.Context) {
 }
 
 // Serve answers requests on l until it is closed. One connection is one request.
-func (h *Helper) Serve(ctx context.Context, l net.Listener) error {
+func (h *Helper) Serve(ctx context.Context, l net.Listener) {
+	slots := make(chan struct{}, 16)
 	for {
+		slots <- struct{}{}
 		c, err := l.Accept()
 		if errors.Is(err, net.ErrClosed) {
-			return nil
+			return
 		}
-		if err != nil {
-			return err
+		if err != nil { // out of file descriptors, say; giving up would strand every moved device
+			log.Printf("accept: %v", err)
+			time.Sleep(time.Second)
+			<-slots
+			continue
 		}
 		go func() {
-			defer c.Close()
+			defer func() { c.Close(); <-slots }()
 			c.SetDeadline(time.Now().Add(20 * time.Second))
 			var r Request
 			if err := json.NewDecoder(io.LimitReader(c, 4096)).Decode(&r); err != nil {

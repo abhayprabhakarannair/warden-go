@@ -207,7 +207,8 @@ func (a *Agent) session1(ctx context.Context, target string, opts *websocket.Dia
 		for _, m := range a.outbox {
 			if m.Seq > sentSeq {
 				sentSeq = m.Seq
-				batch = append(batch, m)
+				m.Age = max(0, a.host.Uptime()-m.born).Milliseconds()
+				batch = append(batch, m.Message)
 			}
 		}
 		if a.bye != "" && !saidBye {

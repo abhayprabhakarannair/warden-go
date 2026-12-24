@@ -48,7 +48,12 @@ func (s *Server) Handler(page fs.FS) http.Handler {
 		}
 		return nil, nil
 	})
-	see("GET /api/agents", func(*http.Request) (any, error) { return s.snapshot(), nil })
+	see("GET /api/agents", func(*http.Request) (any, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		b, err := json.Marshal(sortedAgents(s.agents))
+		return json.RawMessage(b), err
+	})
 	see("GET /api/events", func(r *http.Request) (any, error) {
 		return s.store.Events(r.FormValue("agent"), number(r, "before", 1<<60, 1<<60), int(number(r, "limit", 100, 500)))
 	})
@@ -158,8 +163,11 @@ func headers(h http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-cache")
-		if r.Method != http.MethodGet { // nobody gets to hold a connection by sending slowly
-			http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
+		// Nobody gets to hold a connection by sending or reading slowly. The stream and agents set their own limits.
+		rc := http.NewResponseController(w)
+		rc.SetWriteDeadline(time.Now().Add(time.Minute))
+		if r.Method != http.MethodGet || r.ContentLength != 0 {
+			rc.SetReadDeadline(time.Now().Add(30 * time.Second))
 		}
 		h.ServeHTTP(w, r)
 	})
@@ -296,49 +304,19 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, u)
 }
 
-func (s *Server) snapshot() []*Agent {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.copies()
-}
-
-// copies lets agents be encoded without s.mu, which copies needs.
-func (s *Server) copies() []*Agent {
-	list := sortedAgents(s.agents)
-	for i, a := range list {
-		c := *a
-		c.Modules = map[string]Module{}
-		for k, m := range a.Modules {
-			c.Modules[k] = m
-		}
-		list[i] = &c
-	}
-	return list
-}
-
 // stream sends a page everything it shows, then every change.
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	u, ok := s.allow(w, r, Viewer)
 	if !ok {
 		return
 	}
-	events, err1 := s.store.Events("", 1<<60, 100)
-	commands, err2 := s.store.Commands(1<<60, 50)
-	jobs, err3 := s.store.Jobs()
-	alerts, err4 := s.store.Alerts(50)
-	if err := errors.Join(err1, err2, err3, err4); err != nil {
+	ch := make(chan []byte, 256)
+	first, err := s.hello(u, ch)
+	if err != nil {
 		log.Printf("stream: %v", err)
 		reply(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
-	ch := make(chan []byte, 256)
-	s.mu.Lock()
-	first := sse("hello", map[string]any{
-		"user": u, "version": s.conf.Version, "now": s.now().UnixMilli(), "zone": s.now().Format("MST"),
-		"agents": s.copies(), "events": events, "commands": commands, "jobs": jobs, "alerts": alerts,
-	})
-	s.watchers[ch] = true
-	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		delete(s.watchers, ch)
@@ -356,7 +334,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	if !write(first) {
 		return
 	}
-	beat := time.NewTicker(20 * time.Second)
+	beat := time.NewTicker(15 * time.Second)
 	defer beat.Stop()
 	for {
 		select {
@@ -370,12 +348,34 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 			if now, err := s.authenticate(r); err != nil || now.Role != u.Role { // logged out or removed meanwhile
 				return
 			}
-			if !write([]byte(": beat\n\n")) {
+			if !write(sse("beat", nil)) { // the page tells by these that it isn't showing old news
 				return
 			}
 		}
 	}
 }
+
+// hello is everything a page starts with. From then on ch gets every change, with none missing in between.
+func (s *Server) hello(u User, ch chan []byte) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	events, err1 := s.store.Events("", 1<<60, 100)
+	commands, err2 := s.store.Commands(1<<60, 50)
+	jobs, err3 := s.store.Jobs()
+	alerts, err4 := s.store.Alerts(50)
+	if err := errors.Join(err1, err2, err3, err4); err != nil {
+		return nil, err
+	}
+	s.watchers[ch] = true
+	now := s.now()
+	return sse("hello", map[string]any{
+		"user": u, "version": s.conf.Version, "now": now.UnixMilli(), "zone": now.Format("MST"), "offset": offset(now),
+		"agents": sortedAgents(s.agents), "events": events, "commands": commands, "jobs": jobs, "alerts": alerts,
+	}), nil
+}
+
+// offset is the minutes east of UTC.
+func offset(t time.Time) int { _, s := t.Zone(); return s / 60 }
 
 func (s *Server) series(r *http.Request) (any, error) {
 	now := s.now()
@@ -406,6 +406,11 @@ func (s *Server) prometheus(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.allow(w, r, Viewer); !ok {
 		return
 	}
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	fmt.Fprint(w, s.readings())
+}
+
+func (s *Server) readings() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// measure adds to the running minute, so it gets an empty one of its own.
@@ -425,8 +430,7 @@ func (s *Server) prometheus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	slices.Sort(lines)
-	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-	fmt.Fprint(w, strings.Join(lines, ""))
+	return strings.Join(lines, "")
 }
 
 // ValidURL checks an address notifications go to.

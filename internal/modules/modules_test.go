@@ -13,6 +13,7 @@ import (
 
 	"github.com/abhayprabhakarannair/warden-go/internal/house"
 	"github.com/abhayprabhakarannair/warden-go/internal/router"
+	"github.com/abhayprabhakarannair/warden-go/internal/wire"
 )
 
 // world is a made-up machine with a clock the test moves.
@@ -52,7 +53,7 @@ func (w *world) expect(events ...string) {
 func TestLinkQuality(t *testing.T) {
 	w := newWorld(t)
 	l := &Links{Host: w.host, Emit: w.emit, Links: []router.Link{{Name: "one", Interface: "wan1", Device: "eth1"}}}
-	poll := func(seconds int, lossEvery int, ms int) linkState {
+	poll := func(seconds int, lossEvery int, ms int) wire.Link {
 		t.Helper()
 		var out any
 		for i := range seconds {
@@ -68,7 +69,7 @@ func TestLinkQuality(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return out.(linksState).Links[0]
+		return out.(wire.Links).Links[0]
 	}
 	w.write(router.TrackDir+"/wan1/STATUS", "online\n")
 	if s := poll(10, 0, 20); s.LossPct != nil {
@@ -103,12 +104,12 @@ func TestLinkQuality(t *testing.T) {
 func TestLinkRates(t *testing.T) {
 	w := newWorld(t)
 	l := &Links{Host: w.host, Emit: w.emit, Links: []router.Link{{Name: "one", Interface: "wan1", Device: "eth1"}}}
-	count := func(rx, tx int) linkState {
+	count := func(rx, tx int) wire.Link {
 		w.now = w.now.Add(10 * time.Second)
 		w.write("/sys/class/net/eth1/statistics/rx_bytes", fmt.Sprint(rx))
 		w.write("/sys/class/net/eth1/statistics/tx_bytes", fmt.Sprint(tx))
 		out, _ := l.Poll(t.Context())
-		return out.(linksState).Links[0]
+		return out.(wire.Links).Links[0]
 	}
 	if s := count(1000, 1000); s.RxBps != nil {
 		t.Fatal("a rate from one count")
@@ -134,7 +135,7 @@ func TestWake(t *testing.T) {
 			w.now = w.now.Add(step)
 			out, _ = m.Poll(t.Context())
 		}
-		return out.(map[string]any)["machines"].([]machineState)[0].Power
+		return out.(wire.Wake).Machines[0].Power
 	}
 	poll(1, time.Second)
 	w.expect() // on at start is not an event
@@ -202,6 +203,8 @@ func TestDevices(t *testing.T) {
 		}
 		return neigh, nil
 	}
+	var asked []string
+	w.host.Ping = func(_ context.Context, ip string) (bool, error) { asked = append(asked, ip); return true, nil }
 	w.write("/tmp/dhcp.leases", "1 02:00:00:00:00:06 192.0.2.60 phone *\n")
 	d := &Devices{Host: w.host, Emit: w.emit, LAN: netip.MustParsePrefix("192.0.2.0/24"),
 		Reserved: func(ctx context.Context) (map[string]string, error) { return Reservations(ctx, w.host) }}
@@ -211,7 +214,7 @@ func TestDevices(t *testing.T) {
 			t.Fatal(err)
 		}
 		var s []string
-		for _, x := range out.(map[string]any)["devices"].([]device) {
+		for _, x := range out.(wire.Devices).Devices {
 			s = append(s, fmt.Sprint(x.IP, x.Name, x.Reserved))
 		}
 		return strings.Join(s, " ")
@@ -221,9 +224,66 @@ func TestDevices(t *testing.T) {
 		t.Fatal(got)
 	}
 	w.expect()
+	if !slices.Equal(asked, []string{"192.0.2.60"}) {
+		t.Fatalf("asked %v: a stale entry may be a machine that left long ago", asked)
+	}
 	neigh = "192.0.2.5 dev br-lan lladdr 02:00:00:00:00:05 DELAY\n192.0.2.8 dev br-lan lladdr 02:00:00:00:00:08 REACHABLE\n"
 	poll()
-	w.expect("device_joined", "device_left")
+	w.expect("device_joined") // the phone may only be dozing
+	w.now = w.now.Add(linger)
+	poll()
+	w.expect("device_left")
+
+	// Someone makes up machines.
+	for i := range 40 {
+		neigh = fmt.Sprintf("192.0.2.%d dev br-lan lladdr 02:00:00:00:01:%02x REACHABLE\n", 100+i, i)
+		w.now = w.now.Add(linger)
+		poll()
+	}
+	if len(w.events) > maxTold {
+		t.Fatalf("%d events", len(w.events))
+	}
+}
+
+// Without check_quality mwan3 measures no latency, and a target that is dead is not a dead link.
+func TestLinkQualityWithoutLatency(t *testing.T) {
+	w := newWorld(t)
+	l := &Links{Host: w.host, Emit: w.emit, Links: []router.Link{{Name: "one", Interface: "wan1", Device: "eth1"}}}
+	poll := func(first, second string) (s wire.Link) {
+		t.Helper()
+		for i := range 60 {
+			w.now = w.now.Add(time.Second)
+			w.write(router.TrackDir+"/wan1/TRACK_OUTPUT", "PING")
+			if first == "some" {
+				w.write(router.TrackDir+"/wan1/TRACK_1.1.1.1", map[bool]string{true: "down", false: "up"}[i%8 == 0])
+			} else {
+				w.write(router.TrackDir+"/wan1/TRACK_1.1.1.1", first)
+			}
+			w.write(router.TrackDir+"/wan1/TRACK_8.8.8.8", second)
+			out, err := l.Poll(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			s = out.(wire.Links).Links[0]
+		}
+		return s
+	}
+	w.write(router.TrackDir+"/wan1/STATUS", "online")
+	if s := poll("down", "up"); s.Degraded || *s.LossPct != 0 {
+		t.Fatalf("a dead target: %+v", s)
+	}
+	if s := poll("some", "skipped"); !s.Degraded {
+		t.Fatalf("%+v", s)
+	}
+	if s := poll("up", "skipped"); s.Degraded {
+		t.Fatalf("still bad after a minute without loss: %+v", s)
+	}
+	w.write(router.TrackDir+"/wan1/STATUS", "disconnecting") // one round failed; mwan3 goes on using it
+	w.events = nil
+	if s := poll("up", "skipped"); s.Status != "online" {
+		t.Fatalf("%+v", s)
+	}
+	w.expect()
 }
 
 func TestConfig(t *testing.T) {
@@ -245,7 +305,7 @@ func TestConfig(t *testing.T) {
 			os.WriteFile(path, []byte(c.text), 0o600)
 			got, err := Load(path)
 			if c.err == "" {
-				if err != nil || got.Links.Links[1].Table != 2 {
+				if err != nil || len(got.Links.Links) != 2 {
 					t.Fatal(got, err)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), c.err) {

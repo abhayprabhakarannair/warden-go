@@ -43,12 +43,6 @@ type power struct {
 	wasDown bool      // since the wake, or before it
 }
 
-type machineState struct {
-	Name  string `json:"name"`
-	Power string `json:"power"` // on, off, waking
-	Since int64  `json:"since"` // epoch ms
-}
-
 func (w *Wake) Name() string { return "wake" }
 
 func (w *Wake) Every() time.Duration {
@@ -114,18 +108,18 @@ func (w *Wake) Poll(ctx context.Context) (any, error) {
 			return nil, err // judging from a broken ping would turn every machine off
 		}
 	}
-	out := []machineState{}
+	out := []wire.Machine{}
 	now := w.Host.Now()
 	for i, m := range w.Machines {
 		p := w.power(m.Name)
 		w.judge(m.Name, p, replies[i], now)
-		s := machineState{m.Name, p.state, p.since.UnixMilli()}
+		s := wire.Machine{Name: m.Name, Power: p.state, Since: p.since.UnixMilli()}
 		if !p.waking.IsZero() {
 			s.Power, s.Since = "waking", p.waking.UnixMilli()
 		}
 		out = append(out, s)
 	}
-	return map[string]any{"machines": out}, nil
+	return wire.Wake{Machines: out}, nil
 }
 
 func (w *Wake) judge(name string, p *power, replied bool, now time.Time) {

@@ -10,7 +10,7 @@ import (
 const (
 	Path     = "/agent"
 	Protocol = "warden.v1"
-	MaxFrame = 512 << 10
+	MaxFrame = 128 << 10
 )
 
 // Message types.
@@ -26,10 +26,11 @@ const (
 
 // Reasons in a Bye.
 const (
-	ByeStop    = "stop"
-	ByeSuspend = "suspend"
-	ByeOff     = "shutdown"
-	ByeReboot  = "reboot"
+	ByeStop   = "stop"
+	ByeOff    = "shutdown"
+	ByeReboot = "reboot"
+	// Suspend is also the command. A machine that offers it is one that sleeps, so its silence is no alarm.
+	Suspend = "suspend"
 )
 
 // Message is every message; Type says which fields count.
@@ -38,6 +39,7 @@ type Message struct {
 
 	// Hello. Session is new every time the agent starts: with Seq it identifies an event or result for good.
 	Session  string    `json:"session,omitempty"`
+	Modules  []string  `json:"modules,omitempty"`
 	Version  string    `json:"version,omitempty"`
 	Commands []CmdSpec `json:"commands,omitempty"`
 
@@ -48,7 +50,7 @@ type Message struct {
 
 	// Event and Result
 	Seq  uint64 `json:"seq,omitempty"`
-	At   int64  `json:"at,omitempty"` // epoch ms on the agent's clock
+	Age  int64  `json:"age,omitempty"` // ms since it happened; the agent's clock may be wrong, so it sends no time
 	Kind string `json:"kind,omitempty"`
 
 	// Command and Result
@@ -56,6 +58,7 @@ type Message struct {
 	Name   string            `json:"name,omitempty"`
 	Args   map[string]string `json:"args,omitempty"`
 	Output string            `json:"output,omitempty"`
+	At     int64             `json:"at,omitempty"` // Command: when it was given, epoch ms
 
 	// Bye
 	Reason string `json:"reason,omitempty"`

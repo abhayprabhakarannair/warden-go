@@ -3,15 +3,22 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/abhayprabhakarannair/warden-go/internal/house"
 	"github.com/abhayprabhakarannair/warden-go/internal/wire"
 )
 
 type fake struct {
-	ran  int
-	poll func() (any, error)
+	ran    int
+	poll   func() (any, error)
+	now    time.Time
+	uptime func(time.Duration)
+	after  int
 }
 
 func (f *fake) Name() string                      { return "fake" }
@@ -21,6 +28,8 @@ func (f *fake) Commands() []Command {
 	return []Command{
 		{CmdSpec: wire.CmdSpec{Name: "go", Args: []wire.ArgSpec{{Name: "to", Options: []string{"a", "b"}}}},
 			Run: func(context.Context, map[string]string) (string, error) { f.ran++; return "went", nil }},
+		{CmdSpec: wire.CmdSpec{Name: "off"}, Run: func(context.Context, map[string]string) (string, error) { return "", nil },
+			After: func(context.Context) { f.after++ }},
 		{CmdSpec: wire.CmdSpec{Name: "break"}, Run: func(context.Context, map[string]string) (string, error) { panic("ouch") }},
 	}
 }
@@ -28,7 +37,14 @@ func (f *fake) Commands() []Command {
 func newFake(t *testing.T) (*Agent, *fake) {
 	t.Helper()
 	f := &fake{poll: func() (any, error) { return 1, nil }}
-	a := New("test", time.Now)
+	f.now = time.Now()
+	host := &house.Host{Root: t.TempDir(), Now: func() time.Time { return f.now }}
+	f.uptime = func(d time.Duration) {
+		os.MkdirAll(host.Path("/proc"), 0o755)
+		os.WriteFile(host.Path("/proc/uptime"), fmt.Appendf(nil, "%.2f 1.00\n", d.Seconds()), 0o644)
+	}
+	f.uptime(time.Hour)
+	a := New("test", host)
 	if err := a.Add(f); err != nil {
 		t.Fatal(err)
 	}
@@ -60,6 +76,26 @@ func TestBadCommandsFail(t *testing.T) {
 	}
 	if f.ran != 0 {
 		t.Error("a bad command ran")
+	}
+}
+
+// A machine that was frozen reads what lay in its buffers once it thaws.
+func TestLateShutdownIsRefused(t *testing.T) {
+	a, f := newFake(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // nobody will ack, so don't wait for it
+	for i, c := range []struct {
+		late time.Duration
+		want int
+	}{{time.Second, 1}, {2 * time.Minute, 1}, {-2 * time.Minute, 1}, {30 * time.Second, 2}} {
+		a.handle(ctx, wire.Message{ID: fmt.Sprint(i), Name: "off", At: f.now.Add(-c.late).UnixMilli()})
+		if f.after != c.want {
+			t.Fatalf("%s late: ran %d times, want %d", c.late, f.after, c.want)
+		}
+	}
+	a.handle(ctx, wire.Message{ID: "x", Name: "go", Args: map[string]string{"to": "a"}, At: 1}) // harmless ones may be late
+	if f.ran != 1 {
+		t.Fatal("refused a harmless command")
 	}
 }
 
@@ -109,5 +145,15 @@ func TestTokenNeverSentInTheClear(t *testing.T) {
 		if _, _, err := (Server{URL: url}).dialer(); (err == nil) != ok {
 			t.Errorf("%q: %v", url, err)
 		}
+	}
+}
+
+func TestTooMuchStateIsNotSent(t *testing.T) {
+	a, f := newFake(t)
+	a.poll(t.Context(), a.modules[0])
+	f.poll = func() (any, error) { return strings.Repeat("x", wire.MaxState), nil }
+	a.poll(t.Context(), a.modules[0])
+	if s := a.states["fake"]; string(s.Data) != "1" || s.Error == "" {
+		t.Fatalf("%.80s %q", s.Data, s.Error)
 	}
 }

@@ -4,9 +4,12 @@ const units = (list, base, digits) => n => {
   if (n == null || !isFinite(n)) return '–';
   let i = 0;
   while (Math.abs(n) >= base && i < list.length - 1) { n /= base; i++; }
-  return `${n >= 100 || i === 0 ? Math.round(n) : +n.toFixed(digits)} ${list[i]}`;
+  const round = i === 0 || n >= 99.95 ? Math.round(n) : +n.toFixed(digits);
+  return round >= base && i < list.length - 1 ? `1 ${list[i + 1]}` : `${round} ${list[i]}`;
 };
 export const bytes = units(['B', 'kB', 'MB', 'GB', 'TB', 'PB'], 1000, 1);
+// Memory is sold in powers of two, whatever the label says.
+export const memory = units(['B', 'KB', 'MB', 'GB', 'TB'], 1024, 0);
 export const bits = units(['bit/s', 'kbit/s', 'Mbit/s', 'Gbit/s'], 1000, 1);
 export const percent = n => n == null ? '–' : `${n < 10 ? +n.toFixed(1) : Math.round(n)} %`;
 export const ms = n => n == null ? '–' : `${Math.round(n)} ms`;
@@ -25,6 +28,8 @@ export const ago = (t, now) => now - t < 10_000 ? 'just now' : `${duration(now -
 
 export const data = (agent, module) => agent?.modules?.[module]?.data;
 
+const isBad = l => l.status === 'online' && l.degraded;
+
 // The devices of an agent, each with the link its traffic takes and why.
 export function devices(agent, jobs = []) {
   const links = data(agent, 'links');
@@ -32,16 +37,18 @@ export function devices(agent, jobs = []) {
   const here = data(agent, 'devices')?.devices ?? [];
   const away = Object.keys(links?.routes ?? {}).filter(ip => !here.some(d => d.ip === ip)).map(ip => ({ ip, away: true }));
   return [...here, ...away].map(d => {
-    const route = links?.routes?.[d.ip];
-    const prefer = links?.prefer?.[d.ip];
-    let via = links?.active ?? '', why = 'automatic';
+    const route = links?.routes?.[d.ip], prefer = links?.prefer?.[d.ip];
+    let via = links?.active ?? '', why = '';
     if (route) {
-      if (route.active) { via = route.link; why = 'chosen'; } else why = `${route.link} is ${online.has(route.link) ? 'bad' : 'down'}`;
-    } else if (prefer && online.has(prefer)) { via = prefer; why = 'by default'; }
-    const back = jobs.find(j => j.agent === agent.name && j.name === 'route' && !j.cron && j.args.device === d.ip);
-    return { ...d, via, why, chosen: route?.link ?? 'auto', until: route ? back?.next : undefined };
+      if (route.active) { via = route.link; why = 'chosen'; } else why = `chosen ${route.link} is ${online.has(route.link) ? 'bad' : 'down'}`;
+    } else if (prefer && online.has(prefer)) { via = prefer; why = 'its usual link'; }
+    const back = route && jobs.find(j => j.enabled && isReturn(j) && j.agent === agent.name && j.args.device === d.ip);
+    return { ...d, via, why, chosen: route?.link ?? 'auto', until: back?.next };
   });
 }
+
+// Whether a job is the end of a timed route.
+export const isReturn = j => j.name === 'route' && !j.cron && j.args.link === 'auto';
 
 // Agents and the machines that can be woken are often the same thing; this is each of them once.
 export function machines(agents) {
@@ -50,26 +57,86 @@ export function machines(agents) {
     for (const m of data(waker, 'wake')?.machines ?? []) {
       const known = out.get(m.name);
       const state = { waker: waker.online ? waker.name : undefined };
-      if (!known) out.set(m.name, { name: m.name, power: m.power || 'unknown', since: m.since, ...state });
+      if (!known) out.set(m.name, { name: m.name, power: waker.online && m.power || 'unknown', since: m.since, ...state });
       else Object.assign(known, state, !known.agent.online && m.power === 'waking' && { power: 'waking', since: m.since });
     }
   }
   return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-// Where a link's data allowance stands, and where it is heading at the pace so far.
-export function allowance(link, used, now = new Date()) {
-  if (!link.cap_bytes) return null;
+const list = names => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+
+// The one sentence at the top, from what is true now; alerts only come minutes later. Muted problems don't count.
+export function headline({ live, agents, alerts }) {
+  if (!live) return { tone: 'off', text: 'No connection to the control plane' };
+  if (!agents.length) return { tone: 'off', text: 'No agents yet' };
+  const open = alerts.filter(a => !a.closed), muted = new Set(open.filter(a => a.muted).map(a => a.key));
+  const rank = { good: 0, off: 1, warn: 2, bad: 3 };
+  let tone = 'good';
+  const said = [], worse = t => { if (rank[t] > rank[tone]) tone = t; };
+  for (const a of agents) {
+    const links = data(a, 'links');
+    if (!links) continue;
+    if (!a.online) {
+      worse(a.reason === 'lost' ? 'bad' : 'off');
+      said.push(`${a.name} ${{ shutdown: 'is off', reboot: 'is restarting', stop: 'has its agent stopped', suspend: 'is asleep' }[a.reason] ?? 'is not answering'}`);
+      continue;
+    }
+    if (!links.active) { worse('bad'); said.push('No internet'); continue; }
+    const down = links.links.filter(l => l.status !== 'online' && !muted.has(`${a.name}/link:${l.name}`)).map(l => l.name);
+    const bad = links.links.filter(l => isBad(l) && !muted.has(`${a.name}/degraded:${l.name}`)).map(l => l.name);
+    const poor = bad.includes(links.active);
+    if (down.length || bad.length) worse('warn');
+    said.push(`Internet is ${poor ? 'poor' : 'fine'} on ${links.active}`);
+    const others = bad.filter(n => n !== links.active);
+    if (others.length) said.push(`${list(others)} ${others.length > 1 ? 'are' : 'is'} bad`);
+    if (down.length) said.push(`${list(down)} ${down.length > 1 ? 'are' : 'is'} down`);
+  }
+  // Problems the sentence above doesn't name are listed under it.
+  const rest = open.filter(a => !a.muted);
+  for (const a of rest) worse(a.severity === 'critical' ? 'bad' : 'warn');
+  if (!said.length) {
+    if (agents.every(a => a.reason === 'never')) return { tone: 'off', text: 'Waiting for the first agent to connect' };
+    said.push(rest.length ? rest.length > 1 ? `${rest.length} problems` : rest[0].text : 'Everything is fine');
+  }
+  return { tone, text: said.join('. ') };
+}
+
+// The day the billing month began and the day it ends.
+export function cycle(link, now = new Date()) {
   const day = Math.max(link.cycle_day || 1, 1);
   let start = new Date(now.getFullYear(), now.getMonth(), day);
   if (start > now) start = new Date(now.getFullYear(), now.getMonth() - 1, day);
-  const end = new Date(start.getFullYear(), start.getMonth() + 1, day);
+  return { start, end: new Date(start.getFullYear(), start.getMonth() + 1, day) };
+}
+
+// Where a link's data allowance stands, and by how much it will be passed at the pace so far.
+export function allowance(link, used, now = new Date()) {
+  const { start, end } = cycle(link, now);
+  if (!link.cap_bytes) return { start, end };
   const gone = (now - start) / (end - start);
-  return {
-    pct: used / link.cap_bytes * 100, end,
-    // A day or two says nothing about a month.
-    pace: gone > 0.1 ? used / gone : null,
-  };
+  // A day or two says nothing about a month.
+  const pace = gone > 0.1 ? used / gone : null;
+  return { start, end, pct: used / link.cap_bytes * 100, over: pace > link.cap_bytes ? pace - link.cap_bytes : 0 };
+}
+
+// How a link did over time, in n equal parts: ok, bad, down, or '' where nothing is known.
+export function health(series, name, from, to, n) {
+  const at = kind => series?.[`${kind}:${name}`] ?? [];
+  const out = Array(n).fill(''), rank = { '': 0, ok: 1, bad: 2, down: 3 };
+  const mark = (t, s) => { const i = Math.min(n - 1, Math.max(0, Math.floor((t - from) / (to - from) * n))); if (rank[s] > rank[out[i]]) out[i] = s; };
+  for (const [t, v] of at('up')) mark(t, v < 0.95 ? 'down' : 'ok');
+  for (const [t, v] of at('loss')) if (v >= 5) mark(t, 'bad');
+  for (const [t, v] of at('latency')) if (v >= 300) mark(t, 'bad');
+  return out;
+}
+
+// The same in words.
+export function healthText(parts, hours) {
+  const each = hours / parts.length * 3600e3, count = s => parts.filter(p => p === s).length;
+  if (!count('ok') && !count('bad') && !count('down')) return 'nothing measured yet';
+  const said = [count('down') && `down for up to ${duration(count('down') * each)}`, count('bad') && `bad for up to ${duration(count('bad') * each)}`].filter(Boolean);
+  return said.length ? said.join(', ') : 'no trouble';
 }
 
 const link = d => d.link ?? 'a link', dev = d => d.name || d.ip || 'a device';
@@ -128,13 +195,14 @@ const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 // Round local times between two times.
 export function timeTicks(from, to, want) {
   const step = [5 * MIN, 10 * MIN, 30 * MIN, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 5 * DAY, 7 * DAY, 14 * DAY, 30 * DAY].find(s => (to - from) / s <= want) ?? 60 * DAY;
-  const d = new Date(from);
-  d.setHours(0, 0, 0, 0);
-  const out = [];
-  if (step >= DAY) {
-    for (let i = 0; d <= to; d.setDate(d.getDate() + step / DAY)) if (d >= from) out.push(+d);
-  } else {
-    for (let t = +d; t <= to; t += step) if (t >= from) out.push(t);
+  const out = [], day = new Date(from);
+  day.setHours(0, 0, 0, 0);
+  for (; day <= to; day.setDate(day.getDate() + Math.max(1, step / DAY))) {
+    // Counted from each midnight by the clock on the wall, so a clock change doesn't shift the rest.
+    for (let m = 0; m < DAY; m += step) {
+      const t = +new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, m / MIN);
+      if (t >= from && t <= to && t !== out.at(-1)) out.push(t);
+    }
   }
   return { step, list: out };
 }

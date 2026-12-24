@@ -10,6 +10,7 @@ import (
 
 	"github.com/abhayprabhakarannair/warden-go/internal/agent"
 	"github.com/abhayprabhakarannair/warden-go/internal/house"
+	"github.com/abhayprabhakarannair/warden-go/internal/wire"
 )
 
 // Emit records an event.
@@ -21,27 +22,11 @@ type System struct {
 	Disks []string
 }
 
-type systemState struct {
-	Kernel   string    `json:"kernel,omitempty"`
-	BootTime int64     `json:"boot_time,omitempty"` // epoch s
-	Load     []float64 `json:"load,omitempty"`
-	MemPct   *float64  `json:"mem_pct,omitempty"`
-	MemBytes float64   `json:"mem_bytes,omitempty"`
-	Disks    []disk    `json:"disks,omitempty"`
-}
-
-type disk struct {
-	Mount   string  `json:"mount"`
-	UsedPct float64 `json:"used_pct"`
-	Bytes   float64 `json:"bytes"`
-}
-
 func (s *System) Name() string         { return "system" }
 func (s *System) Every() time.Duration { return 10 * time.Second }
 
 func (s *System) Poll(context.Context) (any, error) {
-	var out systemState
-	out.Kernel, _ = s.Host.Read("/proc/sys/kernel/osrelease")
+	var out wire.System
 	// btime moves by a second when the clock is disciplined; the nearest 10 s doesn't.
 	stat, _ := s.Host.Read("/proc/stat")
 	for line := range strings.Lines(stat) {
@@ -76,7 +61,7 @@ func (s *System) Poll(context.Context) (any, error) {
 	}
 	for _, m := range s.Disks {
 		if size, pct, ok := s.Host.Disk(m); ok {
-			out.Disks = append(out.Disks, disk{m, agent.Round(pct, 1), size})
+			out.Disks = append(out.Disks, wire.Disk{Mount: m, UsedPct: agent.Round(pct, 1), Bytes: size})
 		}
 	}
 	if out.Load == nil && out.MemPct == nil {
@@ -88,17 +73,11 @@ func (s *System) Poll(context.Context) (any, error) {
 // Sensors is the machine's temperatures.
 type Sensors struct{ Host *house.Host }
 
-type temperature struct {
-	Chip  string `json:"chip"`
-	Label string `json:"label"`
-	C     int    `json:"c"`
-}
-
 func (s *Sensors) Name() string         { return "sensors" }
 func (s *Sensors) Every() time.Duration { return 10 * time.Second }
 
 func (s *Sensors) Poll(context.Context) (any, error) {
-	out := []temperature{}
+	out := wire.Sensors{Temps: []wire.Temp{}}
 	for _, input := range s.Host.Glob("/sys/class/hwmon/hwmon*/temp*_input") {
 		raw, err := s.Host.Read(input)
 		milli, convErr := strconv.Atoi(raw)
@@ -114,7 +93,7 @@ func (s *Sensors) Poll(context.Context) (any, error) {
 		if label == "" {
 			label = strings.TrimSuffix(input[len(dir)+1:], "_input")
 		}
-		out = append(out, temperature{chip, label, int(agent.Round(float64(milli)/1000, 0))})
+		out.Temps = append(out.Temps, wire.Temp{Chip: chip, Label: label, C: agent.Round(float64(milli)/1000, 0)})
 	}
-	return map[string]any{"temps": out}, nil
+	return out, nil
 }

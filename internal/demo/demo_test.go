@@ -189,7 +189,8 @@ func TestRouting(t *testing.T) {
 	t.Parallel()
 	e := start(t)
 	e.until("the router reports devices", func() bool {
-		return strings.Contains(string(e.agent("router").Modules["devices"].Data), "tv-box") && strings.Contains(string(e.agent("router").Modules["links"].Data), "can_route")
+		b, _ := json.Marshal(e.agent("router").Modules)
+		return strings.Contains(string(b), "tv-box") && strings.Contains(string(b), "can_route")
 	})
 	var c server.CommandLog
 	e.call("POST", "/api/agents/router/commands", map[string]any{"name": "route", "minutes": 60, "args": map[string]string{"device": "192.0.2.11", "link": "lte"}}, &c)

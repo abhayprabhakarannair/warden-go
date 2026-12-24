@@ -5,5 +5,5 @@ import "embed"
 
 // Files are served as they are.
 //
-//go:embed index.html style.css favicon.svg app.js chart.js dom.js logic.js
+//go:embed index.html style.css favicon.svg icon.png manifest.json app.js chart.js dom.js logic.js
 var Files embed.FS

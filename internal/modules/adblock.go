@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/abhayprabhakarannair/warden-go/internal/house"
+	"github.com/abhayprabhakarannair/warden-go/internal/wire"
 )
 
 // Adblock is OpenWrt's adblock: whether it runs and how many domains it blocks. A download that fails at boot leaves
@@ -39,5 +40,5 @@ func (a *Adblock) Poll(context.Context) (any, error) {
 		return -1
 	}, fmt.Sprint(r.Domains))
 	n, _ := strconv.Atoi(digits)
-	return map[string]any{"status": r.Status, "domains": n}, nil
+	return wire.Adblock{Status: r.Status, Domains: n}, nil
 }

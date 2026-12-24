@@ -1,15 +1,15 @@
 // <w-chart> draws lines over time or stacked bars per day. Give it all it shows as .data:
 //   {title, format, from, to, step, series: [{name, slot, points: [[ms, value]]}], floor}   lines
 //   {title, format, bars: [{date, values}], series: [{name, slot}]}                         bars
-//   {spark: true, label, from, to, step, series: [one]}                                     a small line without axes
+// failed and old say that the data could not be loaded, or is for another time than asked for.
 
 import { h, s } from './dom.js';
 import { ticks, timeTicks, runs, nearest, duration } from './logic.js';
 
 const M = { top: 10, right: 12, bottom: 24, left: 62 }, H = 190;
-const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
 const dayName = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' });
-const full = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const full = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const longDay = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
 
 class Chart extends HTMLElement {
@@ -30,23 +30,16 @@ class Chart extends HTMLElement {
   #draw() {
     const d = this.#data, w = this.#size;
     if (!d || !w) return;
-    if (d.spark) return this.replaceChildren(this.#spark(d, w));
+    this.className = d.old ? 'old' : '';
     const head = h('div.chart-head', h('h3', d.title),
-      h('button.link', { 'aria-pressed': `${this.#table}`, onclick: () => { this.#table = !this.#table; this.#draw(); } }, this.#table ? 'Chart' : 'Table'));
+      h('button.link', { 'aria-label': `${this.#table ? 'Chart' : 'Table'}: ${d.title}`, onclick: () => { this.#table = !this.#table; this.#draw(); } }, this.#table ? 'Chart' : 'Table'));
     const focus = this.contains(document.activeElement) && document.activeElement.nodeName;
     const none = d.bars ? d.bars.every(b => b.values.every(v => !v)) : d.series.every(x => !x.points.length);
     this.replaceChildren(head,
       d.series.length > 1 ? h('ul.legend', d.series.map(x => h('li', h(`span.key.s${x.slot}`), x.name))) : '',
-      none ? h('p.empty', d.waiting ? 'Loading…' : 'Nothing measured in this time') : this.#table ? this.#rows(d) : d.bars ? this.#bars(d, w) : this.#lines(d, w));
+      none ? h('p.empty', d.failed ? 'Could not load this. Trying again.' : d.waiting ? 'Loading…' : 'Nothing measured in this time') : this.#table ? this.#rows(d) : d.bars ? this.#bars(d, w) : this.#lines(d, w));
     if (focus === 'BUTTON') this.querySelector('button').focus();
     else if (focus === 'svg') this.querySelector('svg')?.focus();
-  }
-
-  #spark(d, w) {
-    const hgt = 36, pts = d.series[0].points, max = Math.max(...pts.map(p => p[1]), 1e-9) * 1.05;
-    const x = t => (t - d.from) / (d.to - d.from) * w, y = v => hgt - 1.5 - v / max * (hgt - 4);
-    return s('svg', { width: w, height: hgt, class: 'spark', role: 'img', 'aria-label': d.label },
-      ...runs(pts, d.step).flatMap(r => shape(r, x, y, hgt, d.series[0].slot)));
   }
 
   #frame(w, max, format, base) {
@@ -62,7 +55,7 @@ class Chart extends HTMLElement {
 
   // Moves a tooltip with a mark over count places; place gives [x, title, values] for one, at finds one for an x.
   #hover(svg, w, count, at, place, mark) {
-    const tip = h('div.tip', { hidden: true }), box = h('div.plot', svg, tip);
+    const tip = h('div.tip', { hidden: true, role: 'status' }), box = h('div.plot', svg, tip);
     const show = i => {
       this.#at = i;
       mark(i);
@@ -132,9 +125,9 @@ class Chart extends HTMLElement {
       const last = b.values.findLastIndex(v => v > 0);
       b.values.forEach((v, k) => {
         const low = y(sum), high = y(sum += v);
-        const gap = k === last ? 0 : 2; // the surface shows between two parts
-        const tall = low - high - gap;
-        if (tall < 0.5) return;
+        if (!v) return;
+        const gap = k === last || low - high < 4 ? 0 : 2; // the surface shows between two parts
+        const tall = Math.max(1.5, low - high - gap); // a little traffic is still some
         const r = k === last ? Math.min(4, bw / 2, tall) : 0, l = x(i) - bw / 2;
         svg.append(s('path', { class: `bar s${d.series[k].slot}`, d: `M${l},${low}V${low - tall + r}q0,${-r} ${r},${-r}h${bw - 2 * r}q${r},0 ${r},${r}V${low}z` }));
       });

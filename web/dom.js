@@ -45,7 +45,9 @@ export function morph(old, fresh) {
 const id = n => n.nodeType === 1 ? `${n.nodeName} ${n.getAttribute('key') ?? ''}` : n.nodeName;
 
 function children(old, fresh) {
-  const want = [...fresh.childNodes];
+  const want = [...fresh.childNodes], keep = new Set(want.map(id));
+  // What is gone goes first: moving what stays would take the focus from it.
+  for (const n of [...old.children]) if (n.hasAttribute('key') && !keep.has(id(n))) n.remove();
   for (let i = 0; i < want.length; i++) {
     const w = want[i];
     let have = old.childNodes[i];

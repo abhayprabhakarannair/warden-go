@@ -9,6 +9,11 @@ CONFIG=/etc/warden/warden.json
 
 start_service() {
 	[ -s "$CONFIG" ] || return 0
+	# procd runs a service whose user it doesn't know as root, without a word.
+	if ! user_exists warden; then
+		logger -s -t warden -p daemon.err "no user warden: run /etc/uci-defaults/60-warden first"
+		return 1
+	fi
 	if grep -q '"helper"' "$CONFIG"; then
 		instance helper root helper
 	fi
@@ -25,6 +30,5 @@ instance() { # name, user, command
 	procd_set_param respawn 3600 5 0
 	procd_set_param stdout 1
 	procd_set_param stderr 1
-	[ "$2" = root ] || procd_set_param no_new_privs 1
 	procd_close_instance
 }

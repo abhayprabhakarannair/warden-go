@@ -88,12 +88,12 @@ func New(ctx context.Context, dir string) (*Home, error) {
 	go h.serveUPS(ups)
 	h.ap, h.ups = ap.URL, ups.Addr().String()
 	files := map[string]string{
-		"/proc/sys/kernel/osrelease": "6.12.0-demo", "/proc/loadavg": "0.21 0.18 0.12 1/90 1",
-		"/proc/stat":                            fmt.Sprintf("btime %d", time.Now().Add(-53*time.Hour).Unix()),
-		"/proc/meminfo":                         "MemTotal: 249036 kB\nMemAvailable: 121344 kB",
-		"/var/run/adblock/adblock.runtime.json": `{"adblock_status":"enabled","blocked_domains":"237,142"}`,
-		"/tmp/dhcp.leases":                      "1 02:00:00:00:01:20 192.0.2.120 printer *\n1 02:00:00:00:01:34 192.0.2.134 * *",
-		"/pc/proc/sys/kernel/osrelease":         "7.0.3-desktop", "/pc/proc/loadavg": "1.42 1.10 0.88 2/900 1",
+		"/ap-password": "demo", "/proc/loadavg": "0.21 0.18 0.12 1/90 1",
+		"/proc/stat":                             fmt.Sprintf("btime %d", time.Now().Add(-53*time.Hour).Unix()),
+		"/proc/meminfo":                          "MemTotal: 249036 kB\nMemAvailable: 121344 kB",
+		"/var/run/adblock/adblock.runtime.json":  `{"adblock_status":"enabled","blocked_domains":"237,142"}`,
+		"/tmp/dhcp.leases":                       "1 02:00:00:00:01:20 192.0.2.120 printer *\n1 02:00:00:00:01:34 192.0.2.134 * *",
+		"/pc/proc/loadavg":                       "1.42 1.10 0.88 2/900 1",
 		"/pc/proc/stat":                          fmt.Sprintf("btime %d", time.Now().Add(-5*time.Hour).Unix()),
 		"/pc/proc/meminfo":                       "MemTotal: 32658000 kB\nMemAvailable: 21400000 kB",
 		"/pc/sys/class/hwmon/hwmon0/name":        "k10temp",
@@ -190,6 +190,8 @@ func (h *Home) run(_ context.Context, argv ...string) (string, error) {
 			}
 		}
 		return b.String(), nil
+	case line == "uci show mwan3":
+		return "mwan3.wan_fiber=interface\nmwan3.wan_fiber.enabled='1'\nmwan3.wan_cable=interface\nmwan3.wan_lte=interface\nmwan3.out=policy\n", nil
 	case line == "ip -4 neigh show":
 		var b strings.Builder
 		for _, d := range h.devices {
@@ -242,9 +244,9 @@ func (h *Home) host(root string) *house.Host {
 func (h *Home) Router(s agent.Server) error {
 	socket := filepath.Join(h.Dir, "h.sock")
 	links := []router.Link{
-		{Name: "fiber", Interface: "wan_fiber", Device: "eth_fiber", Table: 1},
-		{Name: "cable", Interface: "wan_cable", Device: "eth_cable", Table: 2},
-		{Name: "lte", Interface: "wan_lte", Device: "eth_lte", Table: 3, CapGB: 300, CycleDay: 21},
+		{Name: "fiber", Interface: "wan_fiber", Device: "eth_fiber"},
+		{Name: "cable", Interface: "wan_cable", Device: "eth_cable"},
+		{Name: "lte", Interface: "wan_lte", Device: "eth_lte", CapGB: 300, CycleDay: 21},
 	}
 	lan := netip.MustParsePrefix("192.0.2.0/24")
 	host := h.host("")
@@ -259,11 +261,11 @@ func (h *Home) Router(s agent.Server) error {
 	go help.Serve(h.ctx, l)
 	go help.Run(h.ctx)
 
-	a := agent.New("demo", time.Now)
+	a := agent.New("demo", host)
 	for _, m := range []agent.Module{
 		&modules.System{Host: host, Disks: []string{"/overlay"}},
 		&modules.Links{Host: host, Emit: a.Emit, Links: links, Prefer: map[string]string{"192.0.2.12": "lte"}, Helper: router.Client(socket)},
-		&modules.Devices{Host: host, Emit: a.Emit, LAN: lan, Reserved: modules.FromHelper(router.Client(socket)), AP: &modules.AccessPoint{URL: h.ap, User: "warden", Password: "demo"}},
+		&modules.Devices{Host: host, Emit: a.Emit, LAN: lan, Reserved: modules.FromHelper(router.Client(socket)), AP: &modules.AccessPoint{URL: h.ap, User: "warden", PasswordFile: filepath.Join(h.Dir, "ap-password")}},
 		&modules.Wake{Host: host, Emit: a.Emit, Broadcast: "192.0.2.255", Machines: []modules.Machine{{Name: "desktop", MAC: "02:00:00:00:00:10", IP: "192.0.2.10"}}},
 		&modules.Adblock{Host: host},
 	} {
@@ -288,7 +290,7 @@ func (h *Home) PCOn() {
 	ctx, cancel := context.WithCancel(h.ctx)
 	h.pcOn, h.pcStop = true, cancel
 	host := h.host("pc")
-	a := agent.New("demo", time.Now)
+	a := agent.New("demo", host)
 	for _, m := range []agent.Module{
 		&modules.System{Host: host, Disks: []string{"/"}},
 		&modules.Sensors{Host: host},

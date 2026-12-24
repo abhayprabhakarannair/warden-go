@@ -44,41 +44,19 @@ const (
 
 type watch struct {
 	status   string
-	tracked  map[string]int64 // TRACK_ file -> mtime last counted
-	samples  []sample
+	tracked  map[string]int64    // TRACK_ file -> mtime last counted
+	samples  map[string][]sample // by ping target
 	degraded bool
 	rx, tx   uint64
 	hasCount bool
-	rxBps    *int64
-	txBps    *int64
+	rxBps    *float64
+	txBps    *float64
 }
 
 type sample struct {
 	at time.Time
 	ok bool
 	ms int // -1 unknown
-}
-
-type linksState struct {
-	Active   string                  `json:"active"` // first online link; empty when none is
-	Links    []linkState             `json:"links"`
-	Prefer   map[string]string       `json:"prefer,omitempty"`
-	Routes   map[string]router.Route `json:"routes,omitempty"`
-	CanRoute bool                    `json:"can_route,omitempty"`
-}
-
-type linkState struct {
-	Name      string   `json:"name"`
-	Status    string   `json:"status"`
-	Degraded  bool     `json:"degraded,omitempty"`
-	LossPct   *float64 `json:"loss_pct,omitempty"`
-	LatencyMS *int     `json:"latency_ms,omitempty"`
-	RxBps     *int64   `json:"rx_bps,omitempty"`
-	TxBps     *int64   `json:"tx_bps,omitempty"`
-	RxBytes   uint64   `json:"rx_bytes,omitempty"` // since boot; the control plane keeps the monthly totals
-	TxBytes   uint64   `json:"tx_bytes,omitempty"`
-	CapBytes  uint64   `json:"cap_bytes,omitempty"`
-	CycleDay  int      `json:"cycle_day,omitempty"`
 }
 
 func (l *Links) Name() string         { return "links" }
@@ -119,11 +97,14 @@ func (l *Links) Poll(context.Context) (any, error) {
 	if count {
 		l.counted = now
 	}
-	out := linksState{Links: []linkState{}, Prefer: l.Prefer}
+	out := wire.Links{Links: []wire.Link{}, Prefer: l.Prefer}
 	l.degraded = l.degraded[:0]
 	for _, k := range l.Links {
 		w := l.watch[k.Name]
 		status := router.Status(l.Host, k)
+		if status == "unknown" && w.status != "" {
+			status = w.status // caught while mwan3track rewrites the file
+		}
 		if was := w.status; was != "" && (was == "online") != (status == "online") {
 			if status == "online" {
 				l.Emit("link_up", map[string]any{"link": k.Name})
@@ -142,10 +123,10 @@ func (l *Links) Poll(context.Context) (any, error) {
 		if status == "online" && out.Active == "" {
 			out.Active = k.Name
 		}
-		out.Links = append(out.Links, linkState{
+		out.Links = append(out.Links, wire.Link{
 			Name: k.Name, Status: status, Degraded: w.degraded, LossPct: loss, LatencyMS: latency,
-			RxBps: w.rxBps, TxBps: w.txBps, RxBytes: w.rx, TxBytes: w.tx,
-			CapBytes: uint64(k.CapGB) * 1e9, CycleDay: k.CycleDay,
+			RxBps: w.rxBps, TxBps: w.txBps, Device: k.Device, RxBytes: w.rx, TxBytes: w.tx,
+			CapBytes: int64(k.CapGB) * 1e9, CycleDay: k.CycleDay,
 		})
 	}
 	if l.Helper == nil {
@@ -157,53 +138,72 @@ func (l *Links) Poll(context.Context) (any, error) {
 }
 
 // quality takes in the pings mwan3track made since the last poll, then judges the last minute.
-func (l *Links) quality(k router.Link, w *watch, now time.Time) (loss *float64, latency *int) {
-	fresh := l.pings(k, w, now)
+func (l *Links) quality(k router.Link, w *watch, now time.Time) (loss, latency *float64) {
+	l.pings(k, w, now)
 	if w.status != "online" {
 		w.samples, w.degraded = nil, false // link_down says it all
 		return nil, nil
 	}
-	w.samples = append(w.samples, fresh...)
-	w.samples = slices.DeleteFunc(w.samples, func(s sample) bool { return now.Sub(s.at) >= window })
-	if len(w.samples) < minSamples {
+	loss, latency = best(w.samples)
+	if loss == nil {
 		if w.degraded { // tracking stalled: don't hold a link to old samples
 			w.degraded = false
 			l.Emit("link_recovered", map[string]any{"link": k.Name})
 		}
 		return nil, nil
 	}
-	lost, times := 0, []int{}
-	for _, s := range w.samples {
-		if !s.ok {
-			lost++
-		} else if s.ms >= 0 {
-			times = append(times, s.ms)
-		}
+	data := map[string]any{"link": k.Name, "loss_pct": *loss}
+	if latency != nil {
+		data["latency_ms"] = *latency
 	}
-	pct := agent.Round(100*float64(lost)/float64(len(w.samples)), 1)
-	data := map[string]any{"link": k.Name, "loss_pct": pct}
-	if len(times) > 0 {
-		slices.Sort(times)
-		median := times[len(times)/2]
-		latency = &median
-		data["latency_ms"] = median
-	}
+	// mwan3 measures latency only with check_quality; without it, loss alone decides.
 	switch {
-	case !w.degraded && (pct >= badLoss || latency != nil && *latency >= badLatency):
+	case !w.degraded && (*loss >= badLoss || latency != nil && *latency >= badLatency):
 		w.degraded = true
 		l.Emit("link_degraded", data)
-	case w.degraded && pct <= goodLoss && latency != nil && *latency <= goodLatency:
+	case w.degraded && *loss <= goodLoss && (latency == nil || *latency <= goodLatency):
 		w.degraded = false
 		l.Emit("link_recovered", data)
 	}
-	return &pct, latency
+	return loss, latency
 }
 
-// pings reads TRACK_<ip>, which mwan3track rewrites every round, and LATENCY_<ip> beside it.
-func (l *Links) pings(k router.Link, w *watch, now time.Time) (fresh []sample) {
+// best is the loss and median latency of the ping target that did best. mwan3track asks the next target when one
+// doesn't answer, so a target that is itself dead shows as a loss every round, and the next one as fine.
+func best(samples map[string][]sample) (loss, latency *float64) {
+	for _, list := range samples {
+		if len(list) < minSamples {
+			continue
+		}
+		lost, times := 0, []float64{}
+		for _, s := range list {
+			if !s.ok {
+				lost++
+			} else if s.ms >= 0 {
+				times = append(times, float64(s.ms))
+			}
+		}
+		pct := agent.Round(100*float64(lost)/float64(len(list)), 1)
+		var median *float64
+		if len(times) > 0 {
+			slices.Sort(times)
+			median = &times[len(times)/2]
+		}
+		if loss == nil || pct < *loss || pct == *loss && median != nil && (latency == nil || *median < *latency) {
+			loss, latency = &pct, median
+		}
+	}
+	return loss, latency
+}
+
+// pings reads TRACK_<ip>, which mwan3track rewrites every round, and LATENCY_<ip> beside it, and forgets old samples.
+func (l *Links) pings(k router.Link, w *watch, now time.Time) {
+	for file, list := range w.samples {
+		w.samples[file] = slices.DeleteFunc(list, func(s sample) bool { return now.Sub(s.at) >= window })
+	}
 	for _, file := range l.Host.Glob(router.TrackDir + "/" + k.Interface + "/TRACK_*") {
 		mtime, ok := l.Host.ModTime(file)
-		if !ok || w.tracked[file] == mtime {
+		if !ok || strings.HasSuffix(file, "/TRACK_OUTPUT") || w.tracked[file] == mtime {
 			continue
 		}
 		w.tracked[file] = mtime
@@ -217,9 +217,11 @@ func (l *Links) pings(k router.Link, w *watch, now time.Time) (fresh []sample) {
 		} else if result != "down" { // skipped, or caught half-written
 			continue
 		}
-		fresh = append(fresh, s)
+		if w.samples == nil {
+			w.samples = map[string][]sample{}
+		}
+		w.samples[file] = append(w.samples[file], s)
 	}
-	return fresh
 }
 
 func (l *Links) count(k router.Link, w *watch, elapsed time.Duration) {
@@ -242,8 +244,8 @@ func (l *Links) count(k router.Link, w *watch, elapsed time.Duration) {
 	w.rx, w.tx = rx, tx
 }
 
-func rate(bytes uint64, over time.Duration) *int64 {
-	r := int64(math.Round(float64(bytes) * 8 / over.Seconds()))
+func rate(bytes uint64, over time.Duration) *float64 {
+	r := math.Round(float64(bytes) * 8 / over.Seconds())
 	return &r
 }
 

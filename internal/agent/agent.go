@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -49,18 +50,23 @@ const maxOutbox = 1000
 // Agent is safe for concurrent use.
 type Agent struct {
 	version, session string
-	now              func() time.Time
+	host             *house.Host
 	modules          []*runner
 	commands         map[string]bound
 
 	mu     sync.Mutex
 	states map[string]wire.Message // last state per module
-	outbox []wire.Message          // events and results not yet acked, by Seq
+	outbox []queued                // events and results not yet acked, by Seq
 	seq    uint64
 	done   map[string]bool // command ids seen, so that a repeat never runs twice
 	doneQ  []string
 	wake   chan struct{} // closed and replaced when there is something new to send
 	bye    string        // set when leaving on purpose
+}
+
+type queued struct {
+	wire.Message
+	born time.Duration // uptime, which unlike the clock neither jumps nor stops while the machine sleeps
 }
 
 type runner struct {
@@ -75,9 +81,9 @@ type bound struct {
 }
 
 // New makes an agent with no modules.
-func New(version string, now func() time.Time) *Agent {
+func New(version string, host *house.Host) *Agent {
 	return &Agent{
-		version: version, session: rand.Text(), now: now,
+		version: version, session: rand.Text(), host: host,
 		commands: map[string]bound{}, states: map[string]wire.Message{}, done: map[string]bool{},
 		wake: make(chan struct{}),
 	}
@@ -112,8 +118,8 @@ func (a *Agent) enqueue(m wire.Message) uint64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.seq++
-	m.Seq, m.At = a.seq, a.now().UnixMilli()
-	a.outbox = append(a.outbox, m)
+	m.Seq = a.seq
+	a.outbox = append(a.outbox, queued{m, a.host.Uptime()})
 	if len(a.outbox) > maxOutbox {
 		a.outbox = a.outbox[1:]
 	}
@@ -183,6 +189,9 @@ func (a *Agent) setState(module string, state any, pollErr error) {
 	m := wire.Message{Type: wire.State, Module: module, Data: was.Data}
 	if state != nil {
 		b, err := json.Marshal(state)
+		if err == nil && len(b) > wire.MaxState {
+			err = errors.New("too much to report")
+		}
 		if err != nil {
 			pollErr = err
 		} else {
@@ -220,6 +229,9 @@ func (a *Agent) handle(ctx context.Context, m wire.Message) {
 		result.Error = "unknown command " + m.Name
 	} else if bad := c.Check(m.Args); bad != "" {
 		result.Error = bad
+	} else if late := a.host.Now().Sub(time.UnixMilli(m.At)); c.After != nil && late.Abs() > time.Minute {
+		// It lay in a buffer while this machine slept, and nobody wants last night's shutdown now.
+		result.Error = fmt.Sprintf("came %s late, or this machine's clock is wrong", late.Round(time.Second))
 	} else {
 		result.Output, result.Error = c.exec(ctx, m.Args)
 	}
@@ -291,6 +303,7 @@ func (a *Agent) Leave(reason string) {
 func (a *Agent) hello() wire.Message {
 	m := wire.Message{Type: wire.Hello, Session: a.session, Version: a.version}
 	for _, r := range a.modules {
+		m.Modules = append(m.Modules, r.Name())
 		if c, ok := r.Module.(Commander); ok {
 			for _, cmd := range c.Commands() {
 				m.Commands = append(m.Commands, cmd.CmdSpec)

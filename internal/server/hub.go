@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -22,9 +23,9 @@ import (
 
 // Module is the last state one of an agent's modules reported.
 type Module struct {
-	Data  json.RawMessage `json:"data,omitempty"`
-	Error string          `json:"error,omitempty"`
-	At    int64           `json:"at"`
+	Data  any    `json:"data,omitempty"` // a pointer to one of wire's states
+	Error string `json:"error,omitempty"`
+	At    int64  `json:"at"`
 }
 
 // Agent is what the control plane knows of a machine. While it is offline, Modules is how it was when last seen.
@@ -40,6 +41,24 @@ type Agent struct {
 
 	conn   *websocket.Conn
 	secret string // digest of the token conn came with
+	budget float64
+	paidAt time.Time
+}
+
+// An agent may send this many messages at once and then this many a second. An honest one needs one or two.
+const (
+	burst = 1500 // a full outbox
+	pace  = 20
+)
+
+// spend counts a message and returns how long to wait before reading the next.
+func (a *Agent) spend(now time.Time) time.Duration {
+	a.budget = min(burst, a.budget+now.Sub(a.paidAt).Seconds()*pace) - 1
+	a.paidAt = now
+	if a.budget >= 0 {
+		return 0
+	}
+	return time.Second / pace
 }
 
 func (a *Agent) command(name string) (wire.CmdSpec, bool) {
@@ -62,6 +81,8 @@ type Server struct {
 	waiting  map[string]chan CommandLog
 	means    map[seriesKey]mean
 	since    map[string]time.Time // alert condition -> first seen, or first missed once open
+
+	targets []*target // where alerts are sent; only notify uses them
 }
 
 // Config is what a control plane needs besides its database.
@@ -77,6 +98,12 @@ func New(store *Store, conf Config) (*Server, error) {
 	s := &Server{
 		store: store, now: time.Now, conf: conf, agents: map[string]*Agent{}, watchers: map[chan []byte]bool{},
 		waiting: map[string]chan CommandLog{}, means: map[seriesKey]mean{}, since: map[string]time.Time{},
+	}
+	if conf.Ntfy != "" {
+		s.targets = append(s.targets, &target{column: "ntfy", send: s.ntfy})
+	}
+	if conf.Webhook != "" {
+		s.targets = append(s.targets, &target{column: "webhook", send: s.webhook})
 	}
 	return s, s.syncAgents()
 }
@@ -97,7 +124,7 @@ func (s *Server) syncAgents() error {
 			if reason == "" { // wardend stopped while it was online
 				reason = "lost"
 			}
-			a := &Agent{Name: r.Name, Seen: r.Seen, Reason: reason, Version: r.Version, Commands: r.Commands, Modules: r.Modules}
+			a := &Agent{budget: burst, Name: r.Name, Seen: r.Seen, Reason: reason, Version: r.Version, Commands: r.Commands, Modules: r.Modules}
 			s.agents[r.Name] = a
 			s.tally(a)
 			s.tellAgent(a)
@@ -201,7 +228,7 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 	hctx, done := context.WithTimeout(ctx, pingWait)
 	hello, err := read(hctx, c)
 	done()
-	if err != nil || hello.Type != wire.Hello || hello.Session == "" || len(hello.Session) > 64 {
+	if err != nil || hello.Type != wire.Hello || hello.Session == "" || len(hello.Session) > 64 || wire.Tidy(&hello.Commands) != nil || len(hello.Commands) > 32 {
 		c.Close(websocket.StatusPolicyViolation, "expected hello")
 		return
 	}
@@ -231,12 +258,13 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if m.Type == wire.Bye {
-			if slices.Contains([]string{wire.ByeStop, wire.ByeSuspend, wire.ByeOff, wire.ByeReboot}, m.Reason) {
+			if slices.Contains([]string{wire.ByeStop, wire.Suspend, wire.ByeOff, wire.ByeReboot}, m.Reason) {
 				reason = m.Reason
 			}
 			break // hanging up now shows it at once; a machine that stays up after all just reconnects
 		}
-		err = s.take(name, hello.Session, c, m)
+		wait, err := s.take(name, hello.Session, c, m)
+		time.Sleep(wait)
 		if err == nil && (m.Type == wire.Event || m.Type == wire.Result) {
 			err = send(ctx, c, wire.Message{Type: wire.Ack, Seq: m.Seq})
 		}
@@ -283,22 +311,16 @@ func (s *Server) online(name, secret string, hello wire.Message, c *websocket.Co
 		a.Seen = now.UnixMilli()
 	}
 	a.secret = secret
-	a.conn, a.Online, a.Reason, a.Version, a.Commands = c, true, "", clip(hello.Version, 40), hello.Commands
-	a.Modules = map[string]Module{} // it is about to send all of them, and one no longer configured must go
+	a.conn, a.Online, a.Reason, a.Version, a.Commands = c, true, "", wire.Clean(hello.Version, 40), hello.Commands
+	// It is about to send all of them anew. One no longer configured must go.
+	maps.DeleteFunc(a.Modules, func(name string, _ Module) bool { return !slices.Contains(hello.Modules, name) })
 	s.save(a)
 	s.tellAgent(a)
 	return true
 }
 
-func clip(s string, n int) string {
-	if r := []rune(s); len(r) > n {
-		return string(r[:n])
-	}
-	return s
-}
-
 func (s *Server) save(a *Agent) {
-	if err := s.store.saveAgent(a); err != nil {
+	if err := s.store.saveAgent(a, s.now()); err != nil {
 		log.Printf("saving %s: %v", a.Name, err)
 	}
 }
@@ -318,44 +340,53 @@ func (s *Server) offline(name string, c *websocket.Conn, reason string) {
 
 var kindRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
 
-// take handles one message. An error drops the connection, and the agent then sends again what wasn't acked.
-func (s *Server) take(name, session string, c *websocket.Conn, m wire.Message) error {
+// take handles one message and says how long to wait before the next. An error drops the connection, and the agent then
+// sends again what wasn't acked.
+func (s *Server) take(name, session string, c *websocket.Conn, m wire.Message) (time.Duration, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a := s.agents[name]
 	if a == nil || a.conn != c {
-		return errors.New("replaced")
+		return 0, errors.New("replaced")
 	}
 	now := s.now()
+	return a.spend(now), s.handle(a, session, m, now)
+}
+
+func (s *Server) handle(a *Agent, session string, m wire.Message, now time.Time) error {
 	switch m.Type {
 	case wire.State:
-		if !wire.ValidName(m.Module) || len(a.Modules) >= 32 && a.Modules[m.Module].At == 0 {
-			return errors.New("bad module")
+		if !wire.Known(m.Module) {
+			return nil // from a newer agent
 		}
-		a.Modules[m.Module] = Module{Data: m.Data, Error: clip(m.Error, 200), At: now.UnixMilli()}
+		data, err := wire.DecodeState(m.Module, m.Data)
+		if err != nil {
+			m.Error = "wardend can't use what it reports: " + err.Error()
+		}
+		next := Module{Data: data, Error: wire.Clean(m.Error, 200), At: now.UnixMilli()}
+		a.Modules[m.Module] = next
 		if m.Module == "links" && a.Usage == nil {
 			s.tally(a)
+			s.tellAgent(a)
+			return nil
 		}
-		s.tellAgent(a)
+		s.tell("module", map[string]any{"agent": a.Name, "name": m.Module, "module": next})
 	case wire.Event:
-		at := time.UnixMilli(m.At)
-		// A router without a clock battery boots in the past, and nothing happens in the future.
-		if at.After(now) || at.Before(now.Add(-7*24*time.Hour)) {
-			at = now
-		}
+		at := now.UnixMilli() - min(max(m.Age, 0), (7*24*time.Hour).Milliseconds())
 		if len(m.Data) == 0 {
 			m.Data = json.RawMessage("{}")
 		}
-		if !kindRE.MatchString(m.Kind) || len(m.Data) > 4096 || m.Data[0] != '{' {
+		// The kinds this server records itself are not for an agent to make up.
+		if !kindRE.MatchString(m.Kind) || strings.HasPrefix(m.Kind, "agent_") || strings.HasPrefix(m.Kind, "job_") || len(m.Data) > 1024 || m.Data[0] != '{' {
 			return nil // sending it again won't help: let it be acked, so the agent can go on
 		}
-		return s.event(Event{Agent: name, At: at.UnixMilli(), Kind: m.Kind, Data: m.Data}, session, m.Seq)
+		return s.event(Event{Agent: a.Name, At: at, Kind: m.Kind, Data: m.Data}, session, m.Seq)
 	case wire.Result:
 		status, output := OK, m.Output
 		if m.Error != "" {
 			status, output = Failed, m.Error
 		}
-		return s.finish(m.ID, name, status, clip(output, 500))
+		return s.finish(m.ID, a.Name, status, wire.Clean(output, 500))
 	}
 	return nil // anything else is from a newer agent
 }
@@ -394,6 +425,9 @@ func (r Refused) Error() string { return string(r) }
 // ErrOffline means the agent isn't connected, so nothing was sent.
 var ErrOffline = errors.New("the agent is offline")
 
+// errBroken means the connection broke while sending, so it may have arrived.
+var errBroken = fmt.Errorf("%w: the connection broke, so it may still have happened", ErrOffline)
+
 // Do sends a command and waits up to wait for its result; without one in time it returns the command as Sent.
 func (s *Server) Do(ctx context.Context, agent, name string, args map[string]string, by string, wait time.Duration) (CommandLog, error) {
 	if args == nil {
@@ -424,7 +458,7 @@ func (s *Server) Do(ctx context.Context, agent, name string, args map[string]str
 	s.mu.Unlock()
 
 	// Not ctx: a page closed right now would take the agent's connection down with it.
-	if err := send(context.WithoutCancel(ctx), conn, wire.Message{Type: wire.Command, ID: c.ID, Name: name, Args: args}); err != nil {
+	if err := send(context.WithoutCancel(ctx), conn, wire.Message{Type: wire.Command, ID: c.ID, Name: name, Args: args, At: c.At}); err != nil {
 		conn.CloseNow()
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -433,7 +467,7 @@ func (s *Server) Do(ctx context.Context, agent, name string, args map[string]str
 		if err := s.finish(c.ID, agent, Lost, "the connection broke while sending"); err != nil {
 			log.Printf("command %s: %v", c.ID, err)
 		}
-		return c, ErrOffline
+		return c, errBroken
 	}
 	select {
 	case c = <-result:

@@ -43,19 +43,20 @@ CREATE TABLE commands (
 CREATE INDEX commands_at ON commands (at);
 CREATE TABLE jobs (
 	id INTEGER PRIMARY KEY, agent TEXT NOT NULL, name TEXT NOT NULL, args TEXT NOT NULL, by TEXT NOT NULL,
-	cron TEXT NOT NULL, next INTEGER NOT NULL, grace INTEGER NOT NULL, enabled INTEGER NOT NULL, note TEXT NOT NULL,
-	last INTEGER NOT NULL DEFAULT 0, result TEXT NOT NULL DEFAULT ''
+	cron TEXT NOT NULL, next INTEGER NOT NULL, enabled INTEGER NOT NULL, note TEXT NOT NULL,
+	last INTEGER NOT NULL DEFAULT 0, result TEXT NOT NULL DEFAULT '', back INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE TABLE alerts (
 	id INTEGER PRIMARY KEY, key TEXT NOT NULL, agent TEXT NOT NULL, severity TEXT NOT NULL, text TEXT NOT NULL,
-	opened INTEGER NOT NULL, closed INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0
+	opened INTEGER NOT NULL, closed INTEGER NOT NULL DEFAULT 0,
+	ntfy INTEGER NOT NULL DEFAULT 0, webhook INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE UNIQUE INDEX alerts_open ON alerts (key) WHERE closed = 0;
 CREATE TABLE mutes (key TEXT PRIMARY KEY, by TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
 CREATE TABLE series (id INTEGER PRIMARY KEY, agent TEXT NOT NULL, metric TEXT NOT NULL, UNIQUE (agent, metric)) STRICT;
 CREATE TABLE minutes (series INTEGER NOT NULL, t INTEGER NOT NULL, v REAL NOT NULL, PRIMARY KEY (series, t)) STRICT, WITHOUT ROWID;
 CREATE TABLE hours (series INTEGER NOT NULL, t INTEGER NOT NULL, v REAL NOT NULL, PRIMARY KEY (series, t)) STRICT, WITHOUT ROWID;
-CREATE TABLE counters (agent TEXT NOT NULL, link TEXT NOT NULL, rx INTEGER NOT NULL, tx INTEGER NOT NULL, PRIMARY KEY (agent, link)) STRICT;
+CREATE TABLE counters (agent TEXT NOT NULL, link TEXT NOT NULL, device TEXT NOT NULL, rx INTEGER NOT NULL, tx INTEGER NOT NULL, PRIMARY KEY (agent, link)) STRICT;
 CREATE TABLE usage (
 	agent TEXT NOT NULL, link TEXT NOT NULL, day TEXT NOT NULL, rx INTEGER NOT NULL, tx INTEGER NOT NULL,
 	PRIMARY KEY (agent, link, day)
@@ -70,7 +71,8 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	f.Close()
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_txlock=immediate")
+	// synchronous=FULL: an agent deletes an event once told it is stored, so it has to be, even if the power fails now.
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +220,19 @@ func (s *Store) Agents() ([]agentRow, error) {
 		if err = r.Scan(&a.Name, &a.Secret, &a.Reason, &a.Version, &a.Seen, &commands, &modules); err != nil {
 			return a, err
 		}
-		return a, errors.Join(json.Unmarshal([]byte(commands), &a.Commands), json.Unmarshal([]byte(modules), &a.Modules))
+		var stored map[string]struct {
+			Module
+			Data json.RawMessage `json:"data"`
+		}
+		err = errors.Join(json.Unmarshal([]byte(commands), &a.Commands), json.Unmarshal([]byte(modules), &stored))
+		a.Modules = map[string]Module{}
+		for name, m := range stored {
+			// What an older version stored may not fit any more; the agent sends it again anyway.
+			if m.Module.Data, _ = wire.DecodeState(name, m.Data); m.Module.Data != nil || m.Error != "" {
+				a.Modules[name] = m.Module
+			}
+		}
+		return a, err
 	}, "SELECT name, secret, reason, version, seen, commands, modules FROM agents ORDER BY name")
 }
 
@@ -230,14 +244,18 @@ func (s *Store) agentByToken(token string) (name string, err error) {
 	return name, err
 }
 
-func (s *Store) saveAgent(a *Agent) error {
+func (s *Store) saveAgent(a *Agent, now time.Time) error {
 	commands, err1 := json.Marshal(a.Commands)
 	modules, err2 := json.Marshal(a.Modules)
 	if err := errors.Join(err1, err2); err != nil {
 		return err
 	}
+	seen := a.Seen
+	if a.Online { // if wardend dies, this is when it was last there
+		seen = now.UnixMilli()
+	}
 	_, err := s.db.Exec("UPDATE agents SET seen = ?, reason = ?, version = ?, commands = ?, modules = ? WHERE name = ?",
-		a.Seen, a.Reason, a.Version, string(commands), string(modules), a.Name)
+		seen, a.Reason, a.Version, string(commands), string(modules), a.Name)
 	return err
 }
 

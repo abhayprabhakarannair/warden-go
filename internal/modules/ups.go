@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/abhayprabhakarannair/warden-go/internal/wire"
 )
 
 // UPS reads a UPS from NUT's upsd over its own protocol, so upsc isn't needed.
@@ -22,15 +24,6 @@ type UPS struct {
 	was string
 }
 
-type upsState struct {
-	Status   string `json:"status"` // mains, battery, low, unknown
-	Charge   *int   `json:"charge_pct,omitempty"`
-	RuntimeM *int   `json:"runtime_min,omitempty"`
-	Load     *int   `json:"load_pct,omitempty"`
-	Watts    *int   `json:"watts,omitempty"`
-	Model    string `json:"model,omitempty"`
-}
-
 func (u *UPS) Name() string         { return "ups" }
 func (u *UPS) Every() time.Duration { return 5 * time.Second }
 
@@ -39,16 +32,16 @@ func (u *UPS) Poll(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	num := func(key string, scale float64) *int {
+	num := func(key string, scale float64) *float64 {
 		v, err := strconv.ParseFloat(vars[key], 64)
 		if err != nil || v < 0 || math.IsInf(v, 0) || math.IsNaN(v) {
 			return nil
 		}
-		n := int(math.Round(v * scale))
+		n := math.Round(v * scale)
 		return &n
 	}
 	flags := strings.Fields(vars["ups.status"])
-	out := upsState{Status: "unknown", Charge: num("battery.charge", 1), RuntimeM: num("battery.runtime", 1.0/60), Load: num("ups.load", 1), Model: vars["ups.model"]}
+	out := wire.UPS{Status: "unknown", ChargePct: num("battery.charge", 1), RuntimeMin: num("battery.runtime", 1.0/60), LoadPct: num("ups.load", 1)}
 	switch {
 	case slices.Contains(flags, "LB"):
 		out.Status = "low"
@@ -58,13 +51,13 @@ func (u *UPS) Poll(ctx context.Context) (any, error) {
 		out.Status = "mains"
 	}
 	if rating := num("ups.realpower.nominal", 1); rating != nil {
-		out.Watts = num("ups.load", float64(*rating)/100)
+		out.Watts = num("ups.load", *rating/100)
 	}
 	if out.Status != "unknown" {
 		if u.was != "" && u.was != out.Status {
 			data := map[string]any{"status": out.Status}
-			if out.Charge != nil {
-				data["charge_pct"] = *out.Charge
+			if out.ChargePct != nil {
+				data["charge_pct"] = *out.ChargePct
 			}
 			u.Emit("ups_"+out.Status, data)
 		}

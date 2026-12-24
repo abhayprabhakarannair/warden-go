@@ -23,6 +23,7 @@ type fakeRouter struct {
 	flushed  []string
 	reserved map[string]string
 	resErr   error
+	addErr   error
 }
 
 func newRouter(t *testing.T) *fakeRouter {
@@ -31,7 +32,7 @@ func newRouter(t *testing.T) *fakeRouter {
 	f.Helper = &router.Helper{
 		Host: &house.Host{Root: t.TempDir(), Now: func() time.Time { return f.now }, Run: f.run},
 		LAN:  netip.MustParsePrefix("192.0.2.0/24"), File: "/routes.json",
-		Links:    []router.Link{{Name: "one", Interface: "wan1", Table: 1}, {Name: "two", Interface: "wan2", Table: 2}},
+		Links:    []router.Link{{Name: "one", Interface: "wan1"}, {Name: "two", Interface: "wan2"}},
 		Reserved: func(context.Context) (map[string]string, error) { return f.reserved, f.resErr },
 	}
 	f.status("wan1", "online")
@@ -51,6 +52,9 @@ func (f *fakeRouter) run(_ context.Context, argv ...string) (string, error) {
 	if line == "ip -4 rule show" {
 		return strings.Join(f.rules, "\n"), nil
 	}
+	if line == "uci show mwan3" { // the disabled IPv6 one counts, too
+		return "mwan3.globals=globals\nmwan3.wan1=interface\nmwan3.wan1.enabled='1'\nmwan3.wan1_6=interface\nmwan3.wan1_6.enabled='0'\nmwan3.wan2=interface\n", nil
+	}
 	if argv[0] == "conntrack" {
 		if argv[2] == "-s" {
 			f.flushed = append(f.flushed, argv[3])
@@ -58,7 +62,9 @@ func (f *fakeRouter) run(_ context.Context, argv ...string) (string, error) {
 		return "", nil
 	}
 	rule := argv[9] + ": from " + argv[5] + " lookup " + argv[7]
-	if argv[3] == "add" {
+	if argv[3] == "add" && f.addErr != nil {
+		return "", f.addErr
+	} else if argv[3] == "add" {
 		f.rules = append(f.rules, rule)
 	} else if i := slices.Index(f.rules, rule); i >= 0 {
 		f.rules = slices.Delete(f.rules, i, i+1)
@@ -85,7 +91,7 @@ func TestRoute(t *testing.T) {
 	if r := f.ask(router.Request{Op: router.OpRoute, Device: "192.0.2.5", Link: "two"}); r.Error != "" || !r.Routes["192.0.2.5"].Active {
 		t.Fatalf("%+v", r)
 	}
-	f.expect("1500: from 192.0.2.5 lookup 2")
+	f.expect("1500: from 192.0.2.5 lookup 3")
 	f.ask(router.Request{Op: router.OpRoute, Device: "192.0.2.5", Link: "one"})
 	f.expect("1500: from 192.0.2.5 lookup 1")
 	if !slices.Equal(f.flushed, []string{"192.0.2.5", "192.0.2.5"}) {
@@ -117,7 +123,7 @@ func TestRefuses(t *testing.T) {
 func TestFollowsLinks(t *testing.T) {
 	f := newRouter(t)
 	f.ask(router.Request{Op: router.OpRoute, Device: "192.0.2.5", Link: "two"})
-	mine := "1500: from 192.0.2.5 lookup 2"
+	mine := "1500: from 192.0.2.5 lookup 3"
 
 	f.status("wan2", "offline")
 	f.Reconcile(t.Context())
@@ -154,11 +160,27 @@ func TestSurvivesRestartAndCleansUp(t *testing.T) {
 	again := &router.Helper{Host: f.Host, LAN: f.LAN, File: f.File, Links: f.Links, Reserved: f.Reserved}
 	again.Load()
 	again.Reconcile(t.Context())
-	f.expect("1500: from 192.0.2.6 lookup 2")
+	f.expect("1500: from 192.0.2.6 lookup 3")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	again.Run(ctx)
 	f.expect()
+}
+
+// Who asked was told that it failed, so it must not happen a moment later.
+func TestFailedRouteStaysUndone(t *testing.T) {
+	f := newRouter(t)
+	f.ask(router.Request{Op: router.OpRoute, Device: "192.0.2.5", Link: "one"})
+	f.addErr = errors.New("RTNETLINK answers: No buffer space available")
+	if r := f.ask(router.Request{Op: router.OpRoute, Device: "192.0.2.5", Link: "two"}); r.Error == "" || r.Routes["192.0.2.5"].Link != "one" {
+		t.Fatalf("%+v", r)
+	}
+	f.addErr = nil
+	f.Reconcile(t.Context())
+	f.expect("1500: from 192.0.2.5 lookup 1")
+	f.Load() // what is on disk is the same
+	f.Reconcile(t.Context())
+	f.expect("1500: from 192.0.2.5 lookup 1")
 }
 
 // mwan3track empties STATUS before it writes it.

@@ -10,6 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/abhayprabhakarannair/warden-go/internal/router"
+	"github.com/abhayprabhakarannair/warden-go/internal/wire"
 )
 
 // Job is a command to be given later: again and again if Cron is set, else once.
@@ -25,33 +28,38 @@ type Job struct {
 	Note    string            `json:"note"`
 	Last    int64             `json:"last"`
 	Result  string            `json:"result"`
-
-	// Grace is how long after Next (ms) it may still run, if its agent was offline or wardend not running. Short by
-	// default: nobody wants yesterday evening's shutdown when they turn the PC on.
-	Grace int64 `json:"-"`
+	Back    bool              `json:"back"` // the end of a timed route: goes on until it worked
 }
 
-const defaultGrace = 2 * time.Minute
+// grace is how long after its time a job may still run, if its agent was offline or wardend not running. Nobody wants
+// yesterday evening's shutdown when they turn the PC on. A device going back to automatic is right however late.
+const (
+	grace     = 2 * time.Minute
+	backRetry = 5 * time.Minute
+)
 
 // Jobs lists the schedule, soonest first.
 func (s *Store) Jobs() ([]Job, error) {
 	return rows(s, func(r rowScanner) (j Job, err error) {
 		var args string
-		if err = r.Scan(&j.ID, &j.Agent, &j.Name, &args, &j.By, &j.Cron, &j.Next, &j.Grace, &j.Enabled, &j.Note, &j.Last, &j.Result); err != nil {
+		if err = r.Scan(&j.ID, &j.Agent, &j.Name, &args, &j.By, &j.Cron, &j.Next, &j.Enabled, &j.Note, &j.Last, &j.Result, &j.Back); err != nil {
 			return j, err
 		}
 		return j, json.Unmarshal([]byte(args), &j.Args)
-	}, "SELECT id, agent, name, args, by, cron, next, grace, enabled, note, last, result FROM jobs ORDER BY next")
+	}, "SELECT id, agent, name, args, by, cron, next, enabled, note, last, result, back FROM jobs ORDER BY next")
 }
 
-func (s *Store) addJob(j Job) error {
+func (s *Store) addJob(j Job) (int64, error) {
 	args, err := json.Marshal(j.Args)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	_, err = s.db.Exec("INSERT INTO jobs (agent, name, args, by, cron, next, grace, enabled, note) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)",
-		j.Agent, j.Name, string(args), j.By, j.Cron, j.Next, j.Grace, j.Note)
-	return err
+	r, err := s.db.Exec("INSERT INTO jobs (agent, name, args, by, cron, next, enabled, note, back) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
+		j.Agent, j.Name, string(args), j.By, j.Cron, j.Next, j.Note, j.Back)
+	if err != nil {
+		return 0, err
+	}
+	return r.LastInsertId()
 }
 
 // AddJob checks and stores a job. Exactly one of j.Cron and j.Next must be set.
@@ -69,10 +77,7 @@ func (s *Server) AddJob(j Job) error {
 	if j.Args == nil {
 		j.Args = map[string]string{}
 	}
-	if j.Grace == 0 {
-		j.Grace = defaultGrace.Milliseconds()
-	}
-	j.Note = clip(j.Note, 100)
+	j.Note = wire.Clean(j.Note, 100)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a := s.agents[j.Agent]
@@ -86,7 +91,7 @@ func (s *Server) AddJob(j Job) error {
 	if bad := spec.Check(j.Args); bad != "" {
 		return Refused(bad)
 	}
-	if err := s.store.addJob(j); err != nil {
+	if _, err := s.store.addJob(j); err != nil {
 		return err
 	}
 	s.tellJobs()
@@ -136,21 +141,29 @@ func (s *Server) changeJobs(query string, args ...any) error {
 
 // Route moves a device to a link, for a while if life is set. Any earlier plan to move that device back is dropped.
 func (s *Server) Route(ctx context.Context, agent, device, link, by string, life time.Duration) (CommandLog, error) {
+	// The way back is stored before the way there: whatever breaks in between, no device stays on a link for good that
+	// was meant for two hours.
+	var back int64
+	if life > 0 && link != router.Auto {
+		var err error
+		if back, err = s.store.addJob(Job{
+			Agent: agent, Name: "route", Args: map[string]string{"device": device, "link": router.Auto}, By: by,
+			Next: s.now().Add(life).UnixMilli(), Note: "end of a timed switch to " + link, Back: true,
+		}); err != nil {
+			return CommandLog{}, err
+		}
+	}
 	c, err := s.Do(ctx, agent, "route", map[string]string{"device": device, "link": link}, by, 15*time.Second)
-	if err != nil || c.Status == Failed {
-		return c, err
+	if err != nil && !errors.Is(err, errBroken) || c.Status == Failed {
+		if back == 0 {
+			return c, err
+		}
+		return c, errors.Join(err, s.changeJobs("DELETE FROM jobs WHERE id = ?", back))
 	}
-	if err := s.changeJobs("DELETE FROM jobs WHERE agent = ? AND name = 'route' AND cron = '' AND args ->> 'device' = ?", agent, device); err != nil && !errors.Is(err, ErrNotFound) {
-		return c, err
+	if e := s.changeJobs("DELETE FROM jobs WHERE back AND id <> ? AND agent = ? AND args ->> 'device' = ?", back, agent, device); !errors.Is(e, ErrNotFound) {
+		err = errors.Join(err, e)
 	}
-	if life <= 0 || link == "auto" {
-		return c, nil
-	}
-	return c, s.AddJob(Job{
-		Agent: agent, Name: "route", Args: map[string]string{"device": device, "link": "auto"}, By: by,
-		Next: s.now().Add(life).UnixMilli(), Note: "end of a timed switch to " + link,
-		Grace: (7 * 24 * time.Hour).Milliseconds(), // going back is always right, however late
-	})
+	return c, err
 }
 
 func (s *Server) runJobs(ctx context.Context) error {
@@ -167,12 +180,14 @@ func (s *Server) runJobs(ctx context.Context) error {
 		a := s.agents[j.Agent]
 		online := a != nil && a.Online
 		s.mu.Unlock()
-		late := now.UnixMilli()-j.Next > j.Grace
+		late := !j.Back && now.UnixMilli()-j.Next > grace.Milliseconds()
 		if !online && !late {
 			continue // it may still come back in time
 		}
 		// Move it on before running it: a crash in between then skips a run and never repeats one.
-		if j.Cron == "" {
+		if j.Back {
+			err = s.changeJobs("UPDATE jobs SET next = ?, last = ? WHERE id = ?", now.Add(backRetry).UnixMilli(), now.UnixMilli(), j.ID)
+		} else if j.Cron == "" {
 			err = s.RemoveJob(j.ID)
 		} else if next, e := nextRun(j.Cron, now); e != nil {
 			err = s.EnableJob(j.ID, false)
@@ -185,31 +200,38 @@ func (s *Server) runJobs(ctx context.Context) error {
 			return err
 		}
 		if late {
-			s.jobDone(j, "skipped: "+j.Agent+" was offline or wardend was not running")
+			s.jobDone(j, "skipped", j.Agent+" was offline or wardend was not running")
 			continue
 		}
 		go func() {
 			c, err := s.Do(ctx, j.Agent, j.Name, j.Args, j.By+" (schedule)", 30*time.Second)
-			if err != nil {
-				s.jobDone(j, "failed: "+err.Error())
-				return
+			switch {
+			case err != nil:
+				s.jobDone(j, Failed, err.Error())
+			case c.Status == Sent:
+				s.jobDone(j, Lost, "no answer")
+			default:
+				s.jobDone(j, c.Status, c.Output)
 			}
-			s.jobDone(j, strings.TrimSpace(c.Status+" "+c.Output))
 		}()
 	}
 	return nil
 }
 
-func (s *Server) jobDone(j Job, result string) {
-	if strings.HasPrefix(result, "skipped") || strings.HasPrefix(result, Failed) {
+func (s *Server) jobDone(j Job, status, output string) {
+	result := strings.TrimSpace(status + " " + output)
+	if status != OK && !(j.Back && j.Last > 0) { // one that is tried again and again says so once
 		s.mu.Lock()
 		s.own(j.Agent, "job_failed", map[string]any{"command": j.Name, "result": result})
 		s.mu.Unlock()
 	}
-	if j.Cron == "" {
-		return
+	var err error
+	if j.Back && status == OK {
+		err = s.RemoveJob(j.ID)
+	} else if j.Back || j.Cron != "" {
+		err = s.changeJobs("UPDATE jobs SET result = ? WHERE id = ?", wire.Clean(result, 200), j.ID)
 	}
-	if err := s.changeJobs("UPDATE jobs SET result = ? WHERE id = ?", clip(result, 200), j.ID); err != nil && !errors.Is(err, ErrNotFound) {
+	if err != nil && !errors.Is(err, ErrNotFound) {
 		log.Printf("job %d: %v", j.ID, err)
 	}
 }
@@ -247,7 +269,9 @@ func nextRun(expr string, t time.Time) (time.Time, error) {
 			n = next
 			continue
 		}
-		if sets[1][n.Hour()] && sets[0][n.Minute()] {
+		// When clocks go back an hour comes twice. A fixed time in it is meant once.
+		again := f[1] != "*" && n.Add(-time.Hour).Hour() == n.Hour()
+		if sets[1][n.Hour()] && sets[0][n.Minute()] && !again {
 			return n, nil
 		}
 		n = n.Add(time.Minute)
@@ -257,7 +281,7 @@ func nextRun(expr string, t time.Time) (time.Time, error) {
 
 func cronField(s string, low, high int) (map[int]bool, error) {
 	set := map[int]bool{}
-	bad := fmt.Errorf("bad schedule field %q", clip(s, 40))
+	bad := fmt.Errorf("bad schedule field %q", wire.Clean(s, 40))
 	for part := range strings.SplitSeq(s, ",") {
 		span, by, stepped := strings.Cut(part, "/")
 		step := 1

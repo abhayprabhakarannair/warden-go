@@ -9,79 +9,28 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/abhayprabhakarannair/warden-go/internal/wire"
 )
 
-// What the server itself reads from agents' states; everything else only passes through to the page.
-type (
-	linksData struct {
-		Active string `json:"active"`
-		Links  []struct {
-			Name     string   `json:"name"`
-			Status   string   `json:"status"`
-			Degraded bool     `json:"degraded"`
-			Loss     *float64 `json:"loss_pct"`
-			Latency  *float64 `json:"latency_ms"`
-			Rx       *float64 `json:"rx_bps"`
-			Tx       *float64 `json:"tx_bps"`
-			RxBytes  uint64   `json:"rx_bytes"`
-			TxBytes  uint64   `json:"tx_bytes"`
-			Cap      int64    `json:"cap_bytes"`
-			CycleDay int      `json:"cycle_day"`
-		} `json:"links"`
-	}
-	systemData struct {
-		Load  []float64 `json:"load"`
-		Mem   *float64  `json:"mem_pct"`
-		Disks []struct {
-			Mount string  `json:"mount"`
-			Used  float64 `json:"used_pct"`
-		} `json:"disks"`
-	}
-	sensorsData struct {
-		Temps []struct {
-			Chip string  `json:"chip"`
-			C    float64 `json:"c"`
-		} `json:"temps"`
-	}
-	upsData struct {
-		Status string   `json:"status"`
-		Charge *float64 `json:"charge_pct"`
-		Load   *float64 `json:"load_pct"`
-	}
-	adblockData struct {
-		Status  string `json:"status"`
-		Domains int    `json:"domains"`
-	}
-	wakeData struct {
-		Machines []struct {
-			Name string `json:"name"`
-		} `json:"machines"`
-	}
-	devicesData struct {
-		Devices []struct{} `json:"devices"`
-	}
-)
-
-// get decodes a module's state; ok is false if the agent has none or it is old because the module fails.
-func get[T any](a *Agent, module string) (v T, ok bool) {
-	m, has := a.Modules[module]
-	if !has || m.Error != "" || len(m.Data) == 0 {
-		return v, false
-	}
-	return v, json.Unmarshal(m.Data, &v) == nil
+// get returns a module's state; ok is false if there is none or it is old: the module fails, or its agent has just come
+// back and hasn't sent it yet. The state of links is good even with an error, which is then only its helper's.
+func get[T any](a *Agent, module string) (v *T, ok bool) {
+	v, ok = a.Modules[module].Data.(*T)
+	return v, ok && a.fresh(module)
 }
 
-// links is get for the links module, whose state is good even when its helper fails.
-func links(a *Agent) (v linksData, ok bool) {
-	m, has := a.Modules["links"]
-	return v, has && len(m.Data) > 0 && json.Unmarshal(m.Data, &v) == nil
+func (a *Agent) fresh(module string) bool {
+	m := a.Modules[module]
+	return m.At >= a.Seen && (m.Error == "" || module == "links" && m.Data != nil)
 }
 
-func hottest(d sensorsData) map[string]float64 {
+func hottest(d *wire.Sensors) map[string]float64 {
 	out := map[string]float64{}
 	for _, t := range d.Temps {
 		if was, had := out[t.Chip]; !had || t.C > was {
@@ -115,35 +64,35 @@ func (s *Server) measure() {
 		if !a.Online {
 			continue
 		}
-		if d, ok := get[systemData](a, "system"); ok {
-			maybe("mem", d.Mem)
+		if d, ok := get[wire.System](a, "system"); ok {
+			maybe("mem", d.MemPct)
 			if len(d.Load) > 0 {
 				add("load", d.Load[0])
 			}
 			for _, disk := range d.Disks {
-				add("disk:"+disk.Mount, disk.Used)
+				add("disk:"+disk.Mount, disk.UsedPct)
 			}
 		}
-		if d, ok := links(a); ok {
+		if d, ok := get[wire.Links](a, "links"); ok {
 			for _, l := range d.Links {
 				flag("up:"+l.Name, l.Status == "online")
-				maybe("loss:"+l.Name, l.Loss)
-				maybe("latency:"+l.Name, l.Latency)
-				maybe("rx:"+l.Name, l.Rx)
-				maybe("tx:"+l.Name, l.Tx)
+				maybe("loss:"+l.Name, l.LossPct)
+				maybe("latency:"+l.Name, l.LatencyMS)
+				maybe("rx:"+l.Name, l.RxBps)
+				maybe("tx:"+l.Name, l.TxBps)
 			}
 		}
-		if d, ok := get[devicesData](a, "devices"); ok {
+		if d, ok := get[wire.Devices](a, "devices"); ok {
 			add("devices", float64(len(d.Devices)))
 		}
-		if d, ok := get[sensorsData](a, "sensors"); ok {
+		if d, ok := get[wire.Sensors](a, "sensors"); ok {
 			for chip, c := range hottest(d) {
 				add("temp:"+chip, c)
 			}
 		}
-		if d, ok := get[upsData](a, "ups"); ok {
-			maybe("ups_charge", d.Charge)
-			maybe("ups_load", d.Load)
+		if d, ok := get[wire.UPS](a, "ups"); ok {
+			maybe("ups_charge", d.ChargePct)
+			maybe("ups_load", d.LoadPct)
 		}
 	}
 }
@@ -157,13 +106,13 @@ func (s *Server) closeMinute(minute time.Time) error {
 		if a.Online {
 			s.save(a)
 		}
-		d, ok := links(a)
+		d, ok := get[wire.Links](a, "links")
 		if !ok || !a.Online {
 			continue
 		}
 		for _, l := range d.Links {
 			if l.RxBytes+l.TxBytes > 0 { // a link whose counters can't be read says 0, not that it was reset
-				counts[countKey{a.Name, l.Name}] = count{l.RxBytes, l.TxBytes}
+				counts[countKey{a.Name, l.Name}] = count{l.Device, l.RxBytes, l.TxBytes}
 			}
 		}
 	}
@@ -174,13 +123,14 @@ func (s *Server) closeMinute(minute time.Time) error {
 	}
 	for _, a := range s.agents {
 		s.tally(a)
+		s.tellAgent(a)
 	}
 	return nil
 }
 
 // tally adds up an agent's traffic in the current billing month. It needs s.mu.
 func (s *Server) tally(a *Agent) {
-	d, ok := links(a)
+	d, ok := a.Modules["links"].Data.(*wire.Links)
 	if !ok {
 		return
 	}
@@ -219,25 +169,54 @@ type condition struct {
 	hold                       time.Duration // how long it has to last, and to be gone, to count
 }
 
-// conditions lists what is wrong with an agent now. Nothing is said about the readings of an offline agent: known is
-// then false, and its open alerts stay as they are.
-func conditions(a *Agent, wakeable bool) (list []condition, known bool) {
+// source is the module that alerts of a kind (the part of the key before a colon) are read from. While it can't be
+// read, they stay as they are: not knowing is not the same as being over.
+var source = map[string]string{
+	"internet": "links", "link": "links", "degraded": "links", "cap": "links", "mem": "system", "disk": "system",
+	"temp": "sensors", "ups": "ups", "adblock": "adblock",
+}
+
+// known reports whether an open alert of a may be judged now.
+func (a *Agent) known(key string) bool {
+	kind, name, _ := strings.Cut(strings.TrimPrefix(key, a.Name+"/"), ":")
+	if kind == "offline" {
+		return true
+	}
+	if !a.Online {
+		return false
+	}
+	if kind == "module" {
+		m, has := a.Modules[name]
+		return !has || m.At >= a.Seen
+	}
+	_, has := a.Modules[source[kind]]
+	return !has || a.fresh(source[kind])
+}
+
+// conditions lists what is wrong with an agent now.
+func conditions(a *Agent) (list []condition) {
 	add := func(key, severity string, hold time.Duration, format string, args ...any) {
 		list = append(list, condition{a.Name + "/" + key, a.Name, severity, fmt.Sprintf(format, args...), hold})
 	}
 	if !a.Online {
-		// A machine that said goodbye, or a PC someone can wake, is off, not broken.
-		if a.Reason == "lost" && !wakeable {
+		_, sleeps := a.command(wire.Suspend)
+		switch {
+		case a.Reason == wire.ByeReboot:
+			add("offline", "critical", 10*time.Minute, "%s has not come back from its restart", a.Name)
+		case sleeps: // a PC: anyone may close its lid, turn it off or pull its plug
+		case a.Reason == "lost":
 			add("offline", "critical", 2*time.Minute, "%s is not answering", a.Name)
+		case a.Reason == wire.ByeStop: // an update takes a moment, but then something has to watch again
+			add("offline", "critical", 10*time.Minute, "The agent on %s is stopped", a.Name)
 		}
-		return list, false
+		return list
 	}
 	for name, m := range a.Modules {
-		if m.Error != "" {
+		if m.Error != "" && m.At >= a.Seen {
 			add("module:"+name, "warning", 5*time.Minute, "%s can't read %s: %s", a.Name, name, m.Error)
 		}
 	}
-	if d, ok := links(a); ok {
+	if d, ok := get[wire.Links](a, "links"); ok {
 		if d.Active == "" && len(d.Links) > 0 {
 			add("internet", "critical", time.Minute, "No internet link is online")
 		}
@@ -247,41 +226,41 @@ func conditions(a *Agent, wakeable bool) (list []condition, known bool) {
 				add("link:"+l.Name, "warning", 2*time.Minute, "%s is down", l.Name)
 			case l.Degraded:
 				why := ""
-				if l.Loss != nil {
-					why = fmt.Sprintf(": %.0f%% loss", *l.Loss)
+				if l.LossPct != nil {
+					why = fmt.Sprintf(": %.0f%% loss", *l.LossPct)
 				}
-				if l.Latency != nil {
-					why = cmp.Or(why, ":") + fmt.Sprintf(" %.0f ms", *l.Latency)
+				if l.LatencyMS != nil {
+					why = cmp.Or(why, ":") + fmt.Sprintf(" %.0f ms", *l.LatencyMS)
 				}
 				add("degraded:"+l.Name, "warning", 2*time.Minute, "%s is up but bad%s", l.Name, why)
 			}
-			if used := a.Usage[l.Name]; l.Cap > 0 && used*100 >= l.Cap*80 {
+			if used := float64(a.Usage[l.Name]) / float64(l.CapBytes) * 100; l.CapBytes > 0 && used >= 80 {
 				severity := "warning"
-				if used*100 >= l.Cap*95 {
+				if used >= 95 {
 					severity = "critical"
 				}
-				add("cap:"+l.Name, severity, 0, "%s has used %d%% of its monthly data", l.Name, used*100/l.Cap)
+				add("cap:"+l.Name, severity, 0, "%s has used %.0f%% of its monthly data", l.Name, math.Floor(used))
 			}
 		}
 	}
-	if d, ok := get[systemData](a, "system"); ok {
-		if d.Mem != nil && *d.Mem >= 90 {
+	if d, ok := get[wire.System](a, "system"); ok {
+		if d.MemPct != nil && *d.MemPct >= 90 {
 			add("mem", "warning", 5*time.Minute, "%s has little memory left", a.Name)
 		}
 		for _, disk := range d.Disks {
-			if disk.Used >= 90 {
+			if disk.UsedPct >= 90 {
 				add("disk:"+disk.Mount, "warning", 5*time.Minute, "%s: %s is nearly full", a.Name, disk.Mount)
 			}
 		}
 	}
-	if d, ok := get[sensorsData](a, "sensors"); ok {
+	if d, ok := get[wire.Sensors](a, "sensors"); ok {
 		for chip, c := range hottest(d) {
 			if c >= 90 {
 				add("temp:"+chip, "warning", 2*time.Minute, "%s: %s is very hot", a.Name, chip)
 			}
 		}
 	}
-	if d, ok := get[upsData](a, "ups"); ok {
+	if d, ok := get[wire.UPS](a, "ups"); ok {
 		switch d.Status {
 		case "battery":
 			add("ups", "warning", 5*time.Second, "%s runs on battery", a.Name)
@@ -289,10 +268,10 @@ func conditions(a *Agent, wakeable bool) (list []condition, known bool) {
 			add("ups", "critical", 0, "%s: the battery is nearly empty", a.Name)
 		}
 	}
-	if d, ok := get[adblockData](a, "adblock"); ok && d.Domains == 0 {
+	if d, ok := get[wire.Adblock](a, "adblock"); ok && d.Domains == 0 {
 		add("adblock", "warning", 10*time.Minute, "Ad blocking has no list loaded (%s)", d.Status)
 	}
-	return list, true
+	return list
 }
 
 const alertCols = "SELECT id, key, agent, severity, text, opened, closed, key IN (SELECT key FROM mutes) FROM alerts "
@@ -317,19 +296,9 @@ func (s *Server) judge() error {
 	if err != nil {
 		return err
 	}
-	wakeable := map[string]bool{}
+	wrong, many := map[string]condition{}, map[string]int{}
 	for _, a := range s.agents {
-		if d, ok := get[wakeData](a, "wake"); ok {
-			for _, m := range d.Machines {
-				wakeable[m.Name] = true
-			}
-		}
-	}
-	wrong, known := map[string]condition{}, map[string]bool{}
-	for _, a := range s.agents {
-		list, k := conditions(a, wakeable[a.Name])
-		known[a.Name] = k
-		for _, c := range list {
+		for _, c := range conditions(a) {
 			wrong[c.key] = c
 		}
 	}
@@ -343,16 +312,18 @@ func (s *Server) judge() error {
 	isOpen := map[string]bool{}
 	for _, o := range open {
 		isOpen[o.Key] = true
+		many[o.Agent]++
 		c, still := wrong[o.Key]
+		a := s.agents[o.Agent]
 		switch {
 		case still:
 			delete(s.since, "gone "+o.Key)
 			if c.severity != o.Severity && c.severity == "critical" { // tell again: it got worse
-				exec("UPDATE alerts SET severity = ?, text = ?, told = 0 WHERE id = ?", c.severity, c.text, o.ID)
-			} else if c.severity != o.Severity || c.text != o.Text {
+				exec("UPDATE alerts SET severity = ?, text = ?, ntfy = 0, webhook = 0 WHERE id = ?", c.severity, c.text, o.ID)
+			} else if c.severity != o.Severity || !sameText(c.text, o.Text) {
 				exec("UPDATE alerts SET severity = ?, text = ? WHERE id = ?", c.severity, c.text, o.ID)
 			}
-		case !known[o.Agent] && o.Key != o.Agent+"/offline":
+		case a == nil || !a.known(o.Key):
 			delete(s.since, "gone "+o.Key)
 		case s.lasted("gone "+o.Key, now, time.Minute):
 			exec("UPDATE alerts SET closed = ? WHERE id = ?", now.UnixMilli(), o.ID)
@@ -360,7 +331,8 @@ func (s *Server) judge() error {
 		}
 	}
 	for key, c := range wrong {
-		if !isOpen[key] && s.lasted(key, now, c.hold) {
+		if !isOpen[key] && s.lasted(key, now, c.hold) && many[c.agent] < mostOpen {
+			many[c.agent]++
 			exec("INSERT INTO alerts (key, agent, severity, text, opened) VALUES (?, ?, ?, ?, ?)", key, c.agent, c.severity, c.text, now.UnixMilli())
 			delete(s.since, key)
 		}
@@ -374,6 +346,21 @@ func (s *Server) judge() error {
 		s.tellAlerts()
 	}
 	return err
+}
+
+const mostOpen = 40 // alerts of one agent, so that a broken one can't bury the others
+
+// sameText compares alerts without their numbers, which change all the time; the page shows the current ones anyway.
+func sameText(a, b string) bool {
+	plain := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if r >= '0' && r <= '9' {
+				return -1
+			}
+			return r
+		}, s)
+	}
+	return plain(a) == plain(b)
 }
 
 func (s *Server) lasted(key string, now time.Time, hold time.Duration) bool {
@@ -393,13 +380,40 @@ func (s *Server) tellAlerts() {
 	s.tell("alerts", list)
 }
 
-// notify sends out what nobody was told yet: told is 1 once the alert was sent and 2 once its end was. What fails is
-// tried again next time.
+// target is somewhere alerts are sent. Its column in the database is 1 once an alert was sent there and 2 once its end
+// was, so what fails is tried again, there and nowhere else.
+type target struct {
+	column string
+	send   func(context.Context, Alert) error
+	wait   time.Duration // after a failure, doubled each time
+	next   time.Time
+}
+
+// errRefused means that the message is at fault and not the target.
+var errRefused = errors.New("the message was refused")
+
 func (s *Server) notify(ctx context.Context) error {
-	if s.conf.Ntfy == "" && s.conf.Webhook == "" {
-		return nil
+	var errs error
+	for _, t := range s.targets {
+		now := s.now()
+		if now.Before(t.next) {
+			continue
+		}
+		if err := s.notifyOne(ctx, t, now); err != nil {
+			t.wait = min(max(2*t.wait, 10*time.Second), 10*time.Minute)
+			t.next = now.Add(t.wait)
+			errs = errors.Join(errs, fmt.Errorf("%s: %w", t.column, err))
+		} else {
+			t.wait = 0
+		}
 	}
-	list, err := s.store.alerts("WHERE told = 0 OR told = 1 AND closed > 0 ORDER BY id")
+	return errs
+}
+
+func (s *Server) notifyOne(ctx context.Context, t *target, now time.Time) error {
+	// Not what is long over: nobody wants a year of it on the day they set this up.
+	list, err := s.store.alerts("WHERE (closed = 0 OR closed > ?) AND ("+t.column+" = 0 OR "+t.column+" = 1 AND closed > 0) ORDER BY id",
+		now.Add(-24*time.Hour).UnixMilli())
 	if err != nil {
 		return err
 	}
@@ -409,41 +423,41 @@ func (s *Server) notify(ctx context.Context) error {
 			told = 2
 		}
 		if !a.Muted {
-			if err := s.push(ctx, a); err != nil {
+			if err := t.send(ctx, a); errors.Is(err, errRefused) {
+				log.Printf("%s: alert %d: %v", t.column, a.ID, err) // and on to the next
+			} else if err != nil {
 				return err
 			}
 		}
-		if _, err := s.store.db.Exec("UPDATE alerts SET told = ? WHERE id = ? AND severity = ?", told, a.ID, a.Severity); err != nil {
+		if _, err := s.store.db.Exec("UPDATE alerts SET "+t.column+" = ? WHERE id = ? AND severity = ?", told, a.ID, a.Severity); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *Server) push(ctx context.Context, a Alert) error {
-	var errs error
-	if s.conf.Ntfy != "" {
-		title, tag, priority := a.Text, "warning", "default"
-		if a.Closed > 0 {
-			title, tag = "Over: "+a.Text, "white_check_mark"
-		} else if a.Severity == "critical" {
-			tag, priority = "rotating_light", "high"
-		}
-		body := "since " + time.UnixMilli(a.Opened).Format("Mon 15:04")
-		if a.Closed > 0 {
-			body = "lasted " + time.Duration((a.Closed-a.Opened)*int64(time.Millisecond)).Round(time.Second).String()
-		}
-		h := http.Header{"Title": {title}, "Tags": {tag}, "Priority": {priority}}
-		if s.conf.NtfyTok != "" {
-			h.Set("Authorization", "Bearer "+s.conf.NtfyTok)
-		}
-		errs = post(ctx, s.conf.Ntfy, h, []byte(body))
+func (s *Server) ntfy(ctx context.Context, a Alert) error {
+	title, tag, priority := a.Text, "warning", "default"
+	body := "since " + time.UnixMilli(a.Opened).Format("Mon 15:04")
+	if a.Closed > 0 {
+		title, tag = "Over: "+a.Text, "white_check_mark"
+		body = "lasted " + time.Duration((a.Closed-a.Opened)*int64(time.Millisecond)).Round(time.Second).String()
+	} else if a.Severity == "critical" {
+		tag, priority = "rotating_light", "high"
 	}
-	if s.conf.Webhook != "" {
-		b, _ := json.Marshal(a)
-		errs = errors.Join(errs, post(ctx, s.conf.Webhook, http.Header{"Content-Type": {"application/json"}}, b))
+	h := http.Header{"Title": {wire.Clean(title, 250)}, "Tags": {tag}, "Priority": {priority}}
+	if s.conf.NtfyTok != "" {
+		h.Set("Authorization", "Bearer "+s.conf.NtfyTok)
 	}
-	return errs
+	return post(ctx, s.conf.Ntfy, h, []byte(body))
+}
+
+func (s *Server) webhook(ctx context.Context, a Alert) error {
+	b, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	return post(ctx, s.conf.Webhook, http.Header{"Content-Type": {"application/json"}}, b)
 }
 
 func post(ctx context.Context, url string, h http.Header, body []byte) error {
@@ -451,20 +465,23 @@ func post(ctx context.Context, url string, h http.Header, body []byte) error {
 	defer done()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return errors.New("notification: bad address")
+		return errors.New("bad address")
 	}
 	req.Header = h
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		// The address can hold a secret (a webhook's usually does), and the plain error quotes it.
-		return fmt.Errorf("notification: %w", errors.Unwrap(err))
+		return errors.Unwrap(err)
 	}
 	defer resp.Body.Close()
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
-	if resp.StatusCode >= 300 {
-		return fmt.Errorf("notification: HTTP %d", resp.StatusCode)
+	switch {
+	case resp.StatusCode < 300:
+		return nil
+	case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusRequestEntityTooLarge || resp.StatusCode == http.StatusUnprocessableEntity:
+		return fmt.Errorf("%w: HTTP %d", errRefused, resp.StatusCode)
 	}
-	return nil
+	return fmt.Errorf("HTTP %d", resp.StatusCode)
 }
 
 // Run does everything that happens by the clock, until ctx ends.

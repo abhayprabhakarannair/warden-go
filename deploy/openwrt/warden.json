@@ -5,8 +5,8 @@
   "links": {
     "helper": "/var/run/warden-helper.sock",
     "links": [
-      { "name": "fiber", "interface": "wan_fiber", "device": "wan1", "table": 1 },
-      { "name": "lte", "interface": "wan_lte", "device": "lan3", "table": 2, "cap_gb": 300, "cycle_day": 21 }
+      { "name": "fiber", "interface": "wan_fiber", "device": "wan1" },
+      { "name": "lte", "interface": "wan_lte", "device": "lan3", "cap_gb": 300, "cycle_day": 21 }
     ],
     "prefer": { "192.168.1.7": "lte" }
   },

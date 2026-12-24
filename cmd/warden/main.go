@@ -28,7 +28,7 @@ const usage = `usage: warden [-config file] [command]
 
   (none)    run the agent
   helper    run the router helper, as root (see docs/openwrt.md)
-  check     check the configuration and exit
+  check     check the configuration and its secrets, and exit
   version   print the version`
 
 func main() {
@@ -45,7 +45,11 @@ func main() {
 	case "helper":
 		err = helper(ctx, *path)
 	case "check":
-		if _, err = modules.Load(*path); err == nil {
+		var c *modules.Config
+		if c, err = modules.Load(*path); err == nil {
+			err = c.CheckSecrets()
+		}
+		if err == nil {
 			fmt.Println("ok")
 		}
 	case "version":
@@ -68,8 +72,13 @@ func run(ctx context.Context, path string) error {
 	if err != nil {
 		return fmt.Errorf("token: %w", err)
 	}
+	// Whatever it starts can't gain rights either. The router's init can't set this for a service outside a jail.
+	const prSetNoNewPrivs = 38
+	if _, _, e := syscall.AllThreadsSyscall(syscall.SYS_PRCTL, prSetNoNewPrivs, 1, 0); e != 0 {
+		return fmt.Errorf("no_new_privs: %w", e)
+	}
 	host := house.Real()
-	a := agent.New(version, host.Now)
+	a := agent.New(version, host)
 	if err := c.Build(a, host); err != nil {
 		return err
 	}
@@ -108,11 +117,9 @@ func helper(ctx context.Context, path string) error {
 		defer close(done)
 		h.Run(ctx)
 	}()
-	err = h.Serve(ctx, l)
-	if ctx.Err() != nil {
-		<-done // it takes the rules away
-	}
-	return err
+	h.Serve(ctx, l)
+	<-done // it takes the rules away
+	return nil
 }
 
 // listen opens the socket for root and the warden group only.
