@@ -1,0 +1,7 @@
+// /etc/polkit-1/rules.d/50-warden.rules: lets the agent turn this machine off, restart it and put it to sleep, also
+// while someone is logged in. Leave it out, and those commands fail.
+polkit.addRule(function (action, subject) {
+  if (subject.user === "warden" && /^org\.freedesktop\.login1\.(power-off|reboot|suspend)(-multiple-sessions|-ignore-inhibit)?$/.test(action.id)) {
+    return polkit.Result.YES;
+  }
+});

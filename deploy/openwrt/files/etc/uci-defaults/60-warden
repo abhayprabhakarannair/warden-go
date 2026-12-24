@@ -1,0 +1,10 @@
+#!/bin/sh
+# Runs once, at the first boot of a new image.
+. /lib/functions.sh
+group_exists warden || group_add warden 460
+user_exists warden || user_add warden 460 460 warden /var/run /bin/false
+for f in /etc/warden/token /etc/warden/ap-password; do
+	[ -e "$f" ] && chown root:warden "$f" && chmod 0640 "$f"
+done
+/etc/init.d/warden enable
+exit 0

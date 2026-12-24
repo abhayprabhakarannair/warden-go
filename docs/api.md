@@ -1,0 +1,23 @@
+# API
+
+JSON over HTTPS. Log in with HTTP Basic, best as a user of its own: `wardend user add script viewer`. Everything but reading needs an admin.
+
+    curl -u script:… https://warden.example.net/api/agents
+    curl -u script:… https://warden.example.net/api/agents/router/commands -d '{"name":"route","args":{"device":"192.168.1.7","link":"lte"},"minutes":120}'
+
+| | |
+| --- | --- |
+| `GET /api/agents` | every agent: online, state of its modules, commands it takes |
+| `POST /api/agents/{agent}/commands` | `{name, args}`; waits up to 15 s and returns the command with `status`: `ok`, `failed`, or `sent` when no answer came in time. 409 if the agent is offline: nothing was sent. `route` also takes `minutes` |
+| `GET /api/events?agent=&before=&limit=` | what happened, newest first |
+| `GET /api/commands?before=&limit=` | what was asked, by whom, and what came of it |
+| `GET /api/series?agent=&metric=&hours=&points=` | averages over time; repeat `metric` for more. Names are those in `/metrics` with `:` before the part, such as `rx:lte` |
+| `GET /api/usage?agent=&days=` | bytes per link and day |
+| `POST /api/jobs` | `{agent, name, args, note}` with `cron` or `next` (epoch ms); `PATCH /api/jobs/{id}` `{enabled}`; `DELETE` |
+| `POST /api/mutes` | `{key, muted}`, an alert's key |
+| `POST /api/agents` | `{name}`: a token for a new agent, or a new one for an old agent; `DELETE /api/agents/{agent}` |
+| `GET /api/stream` | server-sent events: `hello` with everything, then each change |
+| `GET /metrics` | the latest readings for Prometheus |
+| `GET /healthz` | no login; 200 if the database answers |
+
+Errors are `{"error": "…"}`. Times are epoch milliseconds.

@@ -1,0 +1,103 @@
+// Package wire is what agents and the control plane say to each other: one JSON message per WebSocket text frame.
+package wire
+
+import (
+	"encoding/json"
+	"regexp"
+)
+
+// Path is where the control plane accepts agents, and Protocol the WebSocket subprotocol both must name.
+const (
+	Path     = "/agent"
+	Protocol = "warden.v1"
+	MaxFrame = 512 << 10
+)
+
+// Message types.
+const (
+	Hello   = "hello"   // agent: who it is and what it can do; always first
+	State   = "state"   // agent: one module's current state, sent when it changes and after every connect
+	Event   = "event"   // agent: something happened; kept until acked
+	Result  = "result"  // agent: a command finished; kept until acked
+	Bye     = "bye"     // agent: it is about to go away on purpose, and why
+	Ack     = "ack"     // control plane: event or result Seq is stored
+	Command = "command" // control plane: run something
+)
+
+// Reasons in a Bye.
+const (
+	ByeStop    = "stop"
+	ByeSuspend = "suspend"
+	ByeOff     = "shutdown"
+	ByeReboot  = "reboot"
+)
+
+// Message is every message; Type says which fields count.
+type Message struct {
+	Type string `json:"type"`
+
+	// Hello. Session is new every time the agent starts: with Seq it identifies an event or result for good.
+	Session  string    `json:"session,omitempty"`
+	Version  string    `json:"version,omitempty"`
+	Commands []CmdSpec `json:"commands,omitempty"`
+
+	// State
+	Module string          `json:"module,omitempty"`
+	Data   json.RawMessage `json:"data,omitempty"`
+	Error  string          `json:"error,omitempty"` // State: why Data is old. Result: why the command failed.
+
+	// Event and Result
+	Seq  uint64 `json:"seq,omitempty"`
+	At   int64  `json:"at,omitempty"` // epoch ms on the agent's clock
+	Kind string `json:"kind,omitempty"`
+
+	// Command and Result
+	ID     string            `json:"id,omitempty"`
+	Name   string            `json:"name,omitempty"`
+	Args   map[string]string `json:"args,omitempty"`
+	Output string            `json:"output,omitempty"`
+
+	// Bye
+	Reason string `json:"reason,omitempty"`
+}
+
+// CmdSpec describes a command an agent offers.
+type CmdSpec struct {
+	Name string    `json:"name"`
+	Args []ArgSpec `json:"args,omitempty"`
+}
+
+// ArgSpec is one required argument. Options, if any, is every value it takes.
+type ArgSpec struct {
+	Name    string   `json:"name"`
+	Options []string `json:"options,omitempty"`
+}
+
+var name = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,30}$`)
+
+// ValidName reports whether s can name an agent, a user, a link or a machine.
+func ValidName(s string) bool { return name.MatchString(s) }
+
+// Check validates args against the spec and returns what is wrong, or "".
+func (c CmdSpec) Check(args map[string]string) string {
+	for _, a := range c.Args {
+		v, ok := args[a.Name]
+		if !ok || v == "" || len(v) > 64 {
+			return "bad or missing argument " + a.Name
+		}
+		if len(a.Options) == 0 {
+			continue
+		}
+		found := false
+		for _, o := range a.Options {
+			found = found || o == v
+		}
+		if !found {
+			return "unknown " + a.Name + " " + v
+		}
+	}
+	if len(args) != len(c.Args) {
+		return "unexpected argument"
+	}
+	return ""
+}

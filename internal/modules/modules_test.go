@@ -1,0 +1,269 @@
+package modules
+
+import (
+	"context"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/abhayprabhakarannair/warden-go/internal/house"
+	"github.com/abhayprabhakarannair/warden-go/internal/router"
+)
+
+// world is a made-up machine with a clock the test moves.
+type world struct {
+	t      *testing.T
+	host   *house.Host
+	now    time.Time
+	events []string
+}
+
+func newWorld(t *testing.T) *world {
+	w := &world{t: t, now: time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)}
+	w.host = &house.Host{Root: t.TempDir(), Now: func() time.Time { return w.now }}
+	return w
+}
+
+func (w *world) write(path, text string) {
+	w.t.Helper()
+	full := w.host.Path(path)
+	os.MkdirAll(filepath.Dir(full), 0o755)
+	if err := os.WriteFile(full, []byte(text), 0o644); err != nil {
+		w.t.Fatal(err)
+	}
+	os.Chtimes(full, w.now, w.now)
+}
+
+func (w *world) emit(kind string, _ map[string]any) { w.events = append(w.events, kind) }
+
+func (w *world) expect(events ...string) {
+	w.t.Helper()
+	if !slices.Equal(w.events, events) {
+		w.t.Fatalf("events %v, want %v", w.events, events)
+	}
+	w.events = nil
+}
+
+func TestLinkQuality(t *testing.T) {
+	w := newWorld(t)
+	l := &Links{Host: w.host, Emit: w.emit, Links: []router.Link{{Name: "one", Interface: "wan1", Device: "eth1"}}}
+	poll := func(seconds int, lossEvery int, ms int) linkState {
+		t.Helper()
+		var out any
+		for i := range seconds {
+			w.now = w.now.Add(time.Second)
+			result := "up"
+			if lossEvery > 0 && i%lossEvery == 0 {
+				result = "down"
+			}
+			w.write(router.TrackDir+"/wan1/LATENCY_1.1.1.1", fmt.Sprint(ms))
+			w.write(router.TrackDir+"/wan1/TRACK_1.1.1.1", result)
+			var err error
+			if out, err = l.Poll(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return out.(linksState).Links[0]
+	}
+	w.write(router.TrackDir+"/wan1/STATUS", "online\n")
+	if s := poll(10, 0, 20); s.LossPct != nil {
+		t.Fatal("judged after 10 pings")
+	}
+	if s := poll(60, 0, 20); *s.LossPct != 0 || *s.LatencyMS != 20 || s.Degraded {
+		t.Fatalf("%+v", s)
+	}
+	w.expect()
+	if s := poll(60, 10, 20); !s.Degraded || *s.LossPct != 10 {
+		t.Fatalf("%+v", s)
+	}
+	w.expect("link_degraded")
+	if s := poll(60, 25, 20); !s.Degraded { // 5 %: better, but not good
+		t.Fatalf("recovered at %v%%", *s.LossPct)
+	}
+	if s := poll(60, 0, 20); s.Degraded {
+		t.Fatalf("%+v", s)
+	}
+	w.expect("link_recovered")
+	if s := poll(60, 0, 400); !s.Degraded {
+		t.Fatalf("%+v", s)
+	}
+	w.expect("link_degraded")
+	w.write(router.TrackDir+"/wan1/STATUS", "offline")
+	if s := poll(1, 0, 20); s.Degraded || s.LossPct != nil || s.Status != "offline" {
+		t.Fatalf("%+v", s)
+	}
+	w.expect("link_down")
+}
+
+func TestLinkRates(t *testing.T) {
+	w := newWorld(t)
+	l := &Links{Host: w.host, Emit: w.emit, Links: []router.Link{{Name: "one", Interface: "wan1", Device: "eth1"}}}
+	count := func(rx, tx int) linkState {
+		w.now = w.now.Add(10 * time.Second)
+		w.write("/sys/class/net/eth1/statistics/rx_bytes", fmt.Sprint(rx))
+		w.write("/sys/class/net/eth1/statistics/tx_bytes", fmt.Sprint(tx))
+		out, _ := l.Poll(t.Context())
+		return out.(linksState).Links[0]
+	}
+	if s := count(1000, 1000); s.RxBps != nil {
+		t.Fatal("a rate from one count")
+	}
+	if s := count(11000, 2000); *s.RxBps != 8000 || *s.TxBps != 800 || s.RxBytes != 11000 {
+		t.Fatalf("%+v", s)
+	}
+	if s := count(500, 100); s.RxBps != nil || s.RxBytes != 500 {
+		t.Fatalf("after a reset: %+v", s)
+	}
+}
+
+func TestWake(t *testing.T) {
+	w := newWorld(t)
+	on := true
+	var sent []byte
+	w.host.Ping = func(context.Context, string) (bool, error) { return on, nil }
+	w.host.Send = func(_ string, b []byte) error { sent = b; return nil }
+	m := &Wake{Host: w.host, Emit: w.emit, Broadcast: "192.0.2.255", Machines: []Machine{{"pc", "02:00:00:00:00:01", "192.0.2.1"}}}
+	poll := func(n int, step time.Duration) string {
+		var out any
+		for range n {
+			w.now = w.now.Add(step)
+			out, _ = m.Poll(t.Context())
+		}
+		return out.(map[string]any)["machines"].([]machineState)[0].Power
+	}
+	poll(1, time.Second)
+	w.expect() // on at start is not an event
+	on = false
+	if s := poll(2, 5*time.Second); s != "on" {
+		t.Fatal("off after two misses")
+	}
+	if s := poll(1, 5*time.Second); s != "off" {
+		t.Fatal(s)
+	}
+	w.expect("machine_off")
+	if _, err := m.wake(t.Context(), map[string]string{"machine": "pc"}); err != nil || len(sent) != 102 || sent[6] != 2 || sent[101] != 1 {
+		t.Fatalf("%v % x", err, sent)
+	}
+	if s := poll(3, time.Second); s != "waking" {
+		t.Fatal(s)
+	}
+	on = true
+	if s := poll(1, time.Second); s != "on" {
+		t.Fatal(s)
+	}
+	w.expect("machine_on")
+	on = false
+	poll(3, time.Second)
+	m.wake(t.Context(), map[string]string{"machine": "pc"})
+	w.events = nil
+	if s := poll(200, time.Second); s != "off" {
+		t.Fatal(s)
+	}
+	w.expect("wake_failed")
+
+	// Woken while on its way to sleep: it still answers once.
+	on = true
+	poll(1, time.Second)
+	w.events = nil
+	m.wake(t.Context(), map[string]string{"machine": "pc"})
+	poll(1, time.Second)
+	on = false
+	if s := poll(4, time.Second); s != "waking" {
+		t.Fatal(s)
+	}
+	on = true
+	poll(1, time.Second)
+	w.expect("machine_on")
+
+	// Woken while on: nothing to tell.
+	m.wake(t.Context(), map[string]string{"machine": "pc"})
+	if s := poll(11, time.Second); s != "on" {
+		t.Fatal(s)
+	}
+	w.expect()
+}
+
+func TestDevices(t *testing.T) {
+	w := newWorld(t)
+	neigh := `192.0.2.5 dev br-lan lladdr 02:00:00:00:00:05 REACHABLE
+192.0.2.6 dev br-lan lladdr 02:00:00:00:00:06 STALE
+192.0.2.60 dev br-lan lladdr 02:00:00:00:00:06 STALE
+192.0.2.7 dev br-lan  FAILED
+198.51.100.1 dev wan1 lladdr 02:00:00:00:00:99 REACHABLE
+`
+	w.host.Run = func(_ context.Context, argv ...string) (string, error) {
+		if argv[0] == "uci" {
+			return "dhcp.@host[0]=host\ndhcp.@host[0].name='nas'\ndhcp.@host[0].ip='192.0.2.5'\n", nil
+		}
+		return neigh, nil
+	}
+	w.write("/tmp/dhcp.leases", "1 02:00:00:00:00:06 192.0.2.60 phone *\n")
+	d := &Devices{Host: w.host, Emit: w.emit, LAN: netip.MustParsePrefix("192.0.2.0/24"),
+		Reserved: func(ctx context.Context) (map[string]string, error) { return Reservations(ctx, w.host) }}
+	poll := func() string {
+		out, err := d.Poll(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s []string
+		for _, x := range out.(map[string]any)["devices"].([]device) {
+			s = append(s, fmt.Sprint(x.IP, x.Name, x.Reserved))
+		}
+		return strings.Join(s, " ")
+	}
+	// The phone is there once, under its leased address; the failed entry and the provider's gateway aren't.
+	if got := poll(); got != "192.0.2.5nastrue 192.0.2.60phonefalse" {
+		t.Fatal(got)
+	}
+	w.expect()
+	neigh = "192.0.2.5 dev br-lan lladdr 02:00:00:00:00:05 DELAY\n192.0.2.8 dev br-lan lladdr 02:00:00:00:00:08 REACHABLE\n"
+	poll()
+	w.expect("device_joined", "device_left")
+}
+
+func TestConfig(t *testing.T) {
+	links := func(l string) string { return `{"links":{"links":[` + l + `]}}` }
+	for name, c := range map[string]struct{ text, err string }{
+		"good":          {links(`{"name":"one","interface":"wan1","device":"eth1"},{"name":"two","interface":"wan2","device":"eth2"}`), ""},
+		"misspelt":      {`{"link":{}}`, "unknown field"},
+		"path":          {links(`{"name":"one","interface":"../../etc","device":"eth1"}`), "bad interface"},
+		"twice":         {links(`{"name":"one","interface":"a","device":"b"},{"name":"one","interface":"c","device":"d"}`), "used twice"},
+		"auto":          {links(`{"name":"auto","interface":"a","device":"b"}`), "used twice"},
+		"day":           {links(`{"name":"one","interface":"a","device":"b","cycle_day":31}`), "cycle_day"},
+		"prefer":        {`{"links":{"links":[{"name":"one","interface":"a","device":"b"}],"prefer":{"192.0.2.1":"two"}}}`, "prefer"},
+		"lan":           {`{"devices":{"lan":"192.0.2.1"}}`, "lan"},
+		"mac":           {`{"wake":{"broadcast":"192.0.2.255","machines":[{"name":"pc","mac":"nope","ip":"192.0.2.1"}]}}`, "MAC"},
+		"ups injection": {`{"ups":{"name":"a\nSET","addr":"localhost:3493"}}`, "ups"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "c.json")
+			os.WriteFile(path, []byte(c.text), 0o600)
+			got, err := Load(path)
+			if c.err == "" {
+				if err != nil || got.Links.Links[1].Table != 2 {
+					t.Fatal(got, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), c.err) {
+				t.Fatalf("got %v, want %q", err, c.err)
+			}
+		})
+	}
+}
+
+// The example in deploy/ is what people copy.
+func TestExampleConfigs(t *testing.T) {
+	files, _ := filepath.Glob("../../deploy/*/warden*.json")
+	if len(files) == 0 {
+		t.Fatal("no examples found")
+	}
+	for _, f := range files {
+		if _, err := Load(f); err != nil {
+			t.Error(err)
+		}
+	}
+}

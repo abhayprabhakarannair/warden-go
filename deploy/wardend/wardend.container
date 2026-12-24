@@ -1,0 +1,24 @@
+# ~/.config/containers/systemd/wardend.container (rootless Podman), for a reverse proxy on the same machine.
+[Unit]
+Description=warden control plane
+
+[Container]
+Image=localhost/wardend:latest
+PublishPort=127.0.0.1:8080:8080
+Volume=wardend:/data
+Environment=TZ=Asia/Kolkata
+# The proxy adds TLS and only this machine reaches the published port.
+Environment=WARDEND_LISTEN=0.0.0.0:8080 WARDEND_BEHIND_PROXY=1
+#Environment=WARDEND_NTFY=https://ntfy.sh/your-secret-topic
+ReadOnly=true
+DropCapability=all
+NoNewPrivileges=true
+# CMD: the image has no shell.
+HealthCmd=CMD /wardend health
+HealthInterval=1m
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

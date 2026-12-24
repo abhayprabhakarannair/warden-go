@@ -1,0 +1,8 @@
+/dist/
+/warden
+/wardend
+/warden-demo
+*.db
+*.db-shm
+*.db-wal
+.git
