@@ -47,14 +47,14 @@
   </nav>
   {#if !home.live}<p class="notice" role="status">No connection to the control plane. This is how it was <When t={home.seen} />.</p>{/if}
   <main>
-    <svelte:boundary onerror={e => console.error(e)}>
+    {#key here}<svelte:boundary onerror={e => console.error(e)}>
       <here.Page />
       {#snippet failed(e, reset)}
         <h1>This page broke</h1>
         <p class="muted">{message(e)}</p>
         <button onclick={reset}>Try again</button>
       {/snippet}
-    </svelte:boundary>
+    </svelte:boundary>{/key}
   </main>
 {/if}
 {#if home.token}<TokenDialog {...home.token} />{/if}

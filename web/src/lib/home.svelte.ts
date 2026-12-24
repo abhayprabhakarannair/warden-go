@@ -17,6 +17,15 @@ export const message = (e: unknown) => (e instanceof Error ? e.message : String(
 const merge = <T extends { id: string | number; at: number }>(old: T[], more: T[]) =>
   [...new Map([...old, ...more].map(x => [x.id, x])).values()].sort((a, b) => b.at - a.at);
 
+// Nobody knows then whether what was asked has happened: moving the very device in one's hand cuts its connection.
+class NoAnswer extends Error {}
+
+// The same for a new start of a list. If it doesn't reach the old one, something in between is missing, and the old goes.
+function renew<T extends { id: string | number; at: number }>(old: T[], start: T[], had: boolean, full: number): [T[], boolean] {
+  const known = new Set(old.map(x => x.id));
+  return start.length >= full && start.some(x => known.has(x.id)) ? [merge(old, start), had] : [start, start.length >= full];
+}
+
 function stored(): Move[] {
   try {
     const list: unknown = JSON.parse(localStorage.getItem('moves') ?? '[]');
@@ -93,9 +102,9 @@ export class Home {
       this.#skew = d.now - Date.now();
       this.#agents.clear();
       for (const a of d.agents) this.#agents.set(a.name, a);
-      ({ user: this.user, zone: this.zone, offset: this.offset, events: this.events, commands: this.commands, jobs: this.jobs, alerts: this.alerts } = d);
-      this.moreEvents = d.events.length >= EVENTS;
-      this.moreCommands = d.commands.length >= COMMANDS;
+      ({ user: this.user, zone: this.zone, offset: this.offset, jobs: this.jobs, alerts: this.alerts } = d);
+      [this.events, this.moreEvents] = renew(this.events, d.events, this.moreEvents, EVENTS);
+      [this.commands, this.moreCommands] = renew(this.commands, d.commands, this.moreCommands, COMMANDS);
       this.live = true;
       this.loggedOut = false;
     });
@@ -125,7 +134,7 @@ export class Home {
         method, signal: AbortSignal.timeout(25_000),
         ...(body && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
       });
-    } catch (cause) { throw new Error('the control plane is not answering', { cause }); }
+    } catch (cause) { throw new NoAnswer('the control plane is not answering', { cause }); }
     const out = await r.json().catch(() => null);
     if (r.status === 401 && path !== 'api/login' && !this.loggedOut) this.#leave(this.user ? 'Your session has ended. Log in again.' : '');
     if (!r.ok) throw new Error(out?.error ?? `HTTP ${r.status}`);
@@ -172,7 +181,7 @@ export class Home {
       else if (c.status !== 'ok') this.say(`${upper(text)}: no answer yet. It may still happen.`, true);
       else this.say(`${upper(text)}${minutes ? ` for ${duration(minutes * MIN)}` : ''}`, false, undo);
     } catch (e) {
-      this.say(`Not done: ${text}. ${upper(message(e))}.`, true);
+      this.say(e instanceof NoAnswer ? `${upper(text)}: no answer. It may have happened.` : `Not done: ${text}. ${upper(message(e))}.`, true);
     } finally {
       this.busy.delete(key);
     }

@@ -104,7 +104,7 @@ func (s *Server) Handler(page fs.FS) http.Handler {
 		if j.Cron != "" {
 			j.Next = 0
 		}
-		j.By = who(r).Name
+		j.By, j.Back = who(r).Name, false
 		return nil, s.AddJob(j)
 	})
 	do("PATCH /api/jobs/{id}", func(r *http.Request) (any, error) {

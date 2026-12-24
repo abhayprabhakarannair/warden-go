@@ -14,7 +14,7 @@ Try it on your computer, with a made-up home and nothing to set up:
 - **Links**: which of mwan3's internet links is up, in use, slow or losing packets; traffic now, per day and against a monthly cap, with where it is heading.
 - **Routing**: put one device on one link, for good or for an hour. If that link goes down or bad, the device moves off it and comes back by itself.
 - **Machines**: load, memory, disks, temperatures and UPS; sleep, restart, shut down and Wake-on-LAN, now or on a schedule.
-- **Alerts**: sent when something has been wrong for a while, when it gets worse and when it is over, through [ntfy](https://ntfy.sh) or a webhook. A PC that was turned off is not an alert.
+- **Alerts**: sent when something has been wrong for a while, when it gets worse and when it is over, through [ntfy](https://ntfy.sh) or a webhook. A PC that may be put to sleep is no alert when it is off.
 - **A record**: every event, and every command with who gave it and what came of it.
 
 There is a [JSON API](docs/api.md) for scripts and `/metrics` for Prometheus.

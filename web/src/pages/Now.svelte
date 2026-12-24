@@ -33,7 +33,7 @@
     <section>
       <h2>Lately</h2>
       <Days items={lately} />
-      {#if !lately.length}<p class="empty">Nothing has happened yet</p>{/if}
+      {#if !lately.length}<p class="empty">{home.events.length ? 'Only devices coming and going' : 'Nothing has happened yet'}</p>{/if}
     </section>
   </div>
 </div>

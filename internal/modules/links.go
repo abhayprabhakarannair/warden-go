@@ -35,10 +35,12 @@ type Links struct {
 const (
 	window       = time.Minute
 	minSamples   = 20
+	minLost      = 3   // enough to go by, however few the samples
 	badLoss      = 5.0 // %
 	goodLoss     = 2.0
 	badLatency   = 300 // ms
 	goodLatency  = 200
+	goodFor      = time.Minute
 	countersEach = 5 * time.Second
 )
 
@@ -47,6 +49,7 @@ type watch struct {
 	tracked  map[string]int64    // TRACK_ file -> mtime last counted
 	samples  map[string][]sample // by ping target
 	degraded bool
+	good     time.Time // since when a degraded link has been good
 	rx, tx   uint64
 	hasCount bool
 	rxBps    *float64
@@ -141,15 +144,14 @@ func (l *Links) Poll(context.Context) (any, error) {
 func (l *Links) quality(k router.Link, w *watch, now time.Time) (loss, latency *float64) {
 	l.pings(k, w, now)
 	if w.status != "online" {
-		w.samples, w.degraded = nil, false // link_down says it all
+		w.samples, w.degraded, w.good = nil, false, time.Time{} // link_down says it all
 		return nil, nil
 	}
-	loss, latency = best(w.samples)
+	loss, latency, clean := best(w.samples)
 	if loss == nil {
-		if w.degraded { // tracking stalled: don't hold a link to old samples
-			w.degraded = false
-			l.Emit("link_recovered", map[string]any{"link": k.Name})
-		}
+		// Too little to go by. A lost ping takes seconds, so a very bad link gives few samples: only a minute without a
+		// loss, or without any ping, ends it.
+		l.recover(k, w, now, clean, map[string]any{"link": k.Name})
 		return nil, nil
 	}
 	data := map[string]any{"link": k.Name, "loss_pct": *loss}
@@ -157,24 +159,37 @@ func (l *Links) quality(k router.Link, w *watch, now time.Time) (loss, latency *
 		data["latency_ms"] = *latency
 	}
 	// mwan3 measures latency only with check_quality; without it, loss alone decides.
-	switch {
-	case !w.degraded && (*loss >= badLoss || latency != nil && *latency >= badLatency):
+	if !w.degraded && (*loss >= badLoss || latency != nil && *latency >= badLatency) {
 		w.degraded = true
 		l.Emit("link_degraded", data)
-	case w.degraded && *loss <= goodLoss && (latency == nil || *latency <= goodLatency):
-		w.degraded = false
-		l.Emit("link_recovered", data)
 	}
+	l.recover(k, w, now, *loss <= goodLoss && (latency == nil || *latency <= goodLatency), data)
 	return loss, latency
 }
 
-// best is the loss and median latency of the ping target that did best. mwan3track asks the next target when one
-// doesn't answer, so a target that is itself dead shows as a loss every round, and the next one as fine.
-func best(samples map[string][]sample) (loss, latency *float64) {
-	for _, list := range samples {
-		if len(list) < minSamples {
-			continue
-		}
+// recover ends degraded once a link has been good for a while: each time, the devices moved to it are moved back, and
+// their connections are cut.
+func (l *Links) recover(k router.Link, w *watch, now time.Time, good bool, data map[string]any) {
+	if !w.degraded || !good {
+		w.good = time.Time{}
+		return
+	}
+	if w.good.IsZero() {
+		w.good = now
+	}
+	if now.Sub(w.good) >= goodFor {
+		w.degraded, w.good = false, time.Time{}
+		l.Emit("link_recovered", data)
+	}
+}
+
+// best is the loss and median latency of the ping target that did best, and whether none lost anything. mwan3track asks
+// the next target when one doesn't answer, so a target that is itself dead shows as a loss every round, and the next one
+// as fine.
+func best(samples map[string][]sample) (loss, latency *float64, clean bool) {
+	clean = true
+	for file := range samples {
+		list := alive(samples, file)
 		lost, times := 0, []float64{}
 		for _, s := range list {
 			if !s.ok {
@@ -182,6 +197,10 @@ func best(samples map[string][]sample) (loss, latency *float64) {
 			} else if s.ms >= 0 {
 				times = append(times, float64(s.ms))
 			}
+		}
+		clean = clean && lost == 0
+		if len(list) < minSamples && lost < minLost {
+			continue
 		}
 		pct := agent.Round(100*float64(lost)/float64(len(list)), 1)
 		var median *float64
@@ -193,7 +212,32 @@ func best(samples map[string][]sample) (loss, latency *float64) {
 			loss, latency = &pct, median
 		}
 	}
-	return loss, latency
+	return loss, latency, clean
+}
+
+// alive is what a target said, without the losses at either end during which another target answered: then it was the
+// target that was dead, not the link.
+func alive(samples map[string][]sample, file string) []sample {
+	list := samples[file]
+	answered := func(from, to time.Time) bool {
+		for other, more := range samples {
+			if other != file && slices.ContainsFunc(more, func(s sample) bool { return s.ok && !s.at.Before(from) && !s.at.After(to) }) {
+				return true
+			}
+		}
+		return false
+	}
+	if n := slices.IndexFunc(list, func(s sample) bool { return s.ok }); n > 0 && answered(list[0].at, list[n].at) {
+		list = list[n:]
+	}
+	n := len(list)
+	for n > 0 && !list[n-1].ok {
+		n--
+	}
+	if n < len(list) && answered(list[n].at, list[len(list)-1].at.Add(window)) {
+		list = list[:n]
+	}
+	return list
 }
 
 // pings reads TRACK_<ip>, which mwan3track rewrites every round, and LATENCY_<ip> beside it, and forgets old samples.

@@ -3,8 +3,10 @@ package wire
 
 import (
 	"encoding/json"
+	"errors"
 	"regexp"
 	"slices"
+	"strconv"
 )
 
 // Path is where the control plane accepts agents, and Protocol the WebSocket subprotocol both must name.
@@ -81,6 +83,32 @@ var name = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,30}$`)
 
 // ValidName reports whether s can name an agent, a user, a link or a machine.
 func ValidName(s string) bool { return name.MatchString(s) }
+
+// CheckCommands reports whether an agent may offer these: at most 32, and no name twice.
+func CheckCommands(list []CmdSpec) error {
+	if len(list) > 32 {
+		return errors.New("too many commands")
+	}
+	seen := map[string]bool{}
+	twice := func(kind, name string) bool {
+		was := seen[kind+" "+name]
+		seen[kind+" "+name] = true
+		return was
+	}
+	for _, c := range list {
+		bad := twice("", c.Name)
+		for _, a := range c.Args {
+			bad = bad || twice(c.Name, a.Name)
+			for _, o := range a.Options {
+				bad = bad || twice(c.Name+" "+a.Name, o)
+			}
+		}
+		if bad {
+			return errors.New("something twice in command " + strconv.Quote(c.Name))
+		}
+	}
+	return Tidy(&list)
+}
 
 // Check validates args against the spec and returns what is wrong, or "".
 func (c CmdSpec) Check(args map[string]string) string {

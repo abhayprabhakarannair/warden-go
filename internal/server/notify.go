@@ -21,7 +21,13 @@ type target struct {
 	send   func(context.Context, Alert) error
 	wait   time.Duration // after a failure, doubled each time
 	next   time.Time
+	hour   time.Time
+	sent   map[string]int // by agent, this hour
 }
+
+// mostSent is how many messages about one agent go out in an hour. One that flaps, or that someone took over, must not
+// use up what the notification service allows, or nobody hears about the others.
+const mostSent = 20
 
 // errRefused means that the message is at fault and not the target.
 var errRefused = errors.New("the message was refused")
@@ -56,10 +62,19 @@ func (s *Server) notifyOne(ctx context.Context, t *target, now time.Time) error 
 		if a.Closed > 0 {
 			told = 2
 		}
-		if !a.Muted {
-			if err := t.send(ctx, a); errors.Is(err, errRefused) {
+		if h := now.Truncate(time.Hour); h != t.hour {
+			t.hour, t.sent = h, map[string]int{}
+		}
+		if n := t.sent[a.Agent]; !a.Muted && n <= mostSent {
+			out := a
+			if n == mostSent {
+				out = Alert{Key: a.Agent + "/flood", Agent: a.Agent, Severity: "warning", Opened: now.UnixMilli(), Text: "Too many alerts about " + a.Agent + ": the rest of this hour's are only on the page"}
+			}
+			t.sent[a.Agent]++
+			if err := t.send(ctx, out); errors.Is(err, errRefused) {
 				log.Printf("%s: alert %d: %v", t.column, a.ID, err) // and on to the next
 			} else if err != nil {
+				t.sent[a.Agent]--
 				return err
 			}
 		}

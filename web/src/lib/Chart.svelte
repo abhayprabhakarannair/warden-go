@@ -92,6 +92,7 @@
       {#each names as name, i}<li><span class="key s{i + 1}"></span>{name}</li>{/each}
     </ul>
   {/if}
+  {#if failed && old && !none}<p class="muted">Could not load this time. Trying again.</p>{/if}
   <div class={['body', { old }]} bind:clientWidth={width}>
     {#if none}
       <p class="empty">{failed ? 'Could not load this. Trying again.' : lines || bars ? 'Nothing measured in this time' : 'Loading…'}</p>
@@ -117,7 +118,7 @@
           <line x1={LEFT} x2={width - RIGHT} y1={y(v)} y2={y(v)} class={['grid', { zero: !v }]} />
           <text x={LEFT - 8} y={y(v) + 4} text-anchor="end">{v ? format(v) : '0'}</text>
         {/each}
-        {#each labels as l}<text x={Math.min(l.x, width - 20)} y={HEIGHT - 6} text-anchor="middle">{l.text}</text>{/each}
+        {#each labels as l}<text x={Math.min(l.x, width - 28)} y={HEIGHT - 6} text-anchor="middle">{l.text}</text>{/each}
         {#if bars}
           {#if stop}<rect x={stop.x - slot / 2} y={TOP} width={slot} height={BOTTOM - TOP} class="glow" />{/if}
           {#each stops as s}{#each stack(s.values, s.x) as d, i}{#if d}<path {d} class="fill s{i + 1}" />{/if}{/each}{/each}

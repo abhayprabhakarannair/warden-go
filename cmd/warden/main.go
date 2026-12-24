@@ -73,7 +73,7 @@ func run(ctx context.Context, path string) error {
 	// Whatever it starts can't gain rights either. The router's init can't set this for a service outside a jail.
 	const prSetNoNewPrivs = 38
 	if _, _, e := syscall.AllThreadsSyscall(syscall.SYS_PRCTL, prSetNoNewPrivs, 1, 0); e != 0 {
-		return fmt.Errorf("no_new_privs: %w", e)
+		return fmt.Errorf("no_new_privs: %w (a warden built with cgo can't do this: use build.sh)", e)
 	}
 	host := house.Real()
 	a := agent.New(version, host)

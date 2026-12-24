@@ -43,6 +43,9 @@ test('moves a device, and back', async ({ page }) => {
   await page.getByRole('link', { name: 'Devices' }).click();
   await page.getByRole('button', { name: /laptop/ }).click();
   const dialog = page.getByRole('dialog', { name: 'laptop' });
+  await expect(dialog.getByLabel('2 hours')).toBeFocused();
+  await page.keyboard.press('Enter'); // chooses nothing
+  await expect(dialog).toBeVisible();
   await dialog.getByLabel('1 hour').check();
   await page.waitForTimeout(2500); // updates come in
   await expect(dialog.getByLabel('1 hour')).toBeChecked();
@@ -62,7 +65,8 @@ test('moves a device, and back', async ({ page }) => {
 test('puts a PC to sleep and wakes it', async ({ page }) => {
   await login(page, 'demo');
   await page.getByRole('button', { name: 'Sleep desktop' }).click();
-  await page.getByRole('button', { name: 'Wake desktop' }).click({ timeout: 15_000 });
+  await expect(page.getByRole('button', { name: 'Wake desktop' })).toBeFocused({ timeout: 15_000 }); // still where it was pressed
+  await page.getByRole('button', { name: 'Wake desktop' }).click();
   await expect(page.getByRole('button', { name: 'Sleep desktop' })).toBeVisible({ timeout: 20_000 });
 });
 
@@ -85,9 +89,9 @@ test('plans a command', async ({ page }) => {
   await expect(dialog.getByRole('combobox', { name: /^On/ })).toHaveValue('desktop'); // still, after updates
   await dialog.getByRole('button', { name: 'Add' }).click();
   await expect(section.getByText('Weekdays at')).toContainText('<b>night</b>');
-  await section.getByRole('button', { name: 'Pause: suspend' }).click();
+  await section.getByRole('button', { name: 'Pause: put desktop to sleep' }).click();
   await expect(section.getByText('paused')).toBeVisible();
-  await section.getByRole('button', { name: 'Delete: suspend' }).click();
+  await section.getByRole('button', { name: 'Delete: put desktop to sleep' }).click();
   await dialog.getByRole('button', { name: 'Delete' }).click();
   await expect(section.getByText('Weekdays at')).toHaveCount(0);
 });

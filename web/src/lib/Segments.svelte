@@ -10,7 +10,7 @@
 </div>
 
 <style>
-  .segments { display: flex; background: var(--sunk); border-radius: 12px; padding: 2px; }
+  .segments { display: flex; flex-wrap: wrap; background: var(--sunk); border-radius: 12px; padding: 2px; }
   button { border: 0; background: none; min-height: 40px; padding: 0 14px; color: var(--muted); }
   [aria-pressed='true'] { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px #0002; }
   @media (max-width: 640px) {

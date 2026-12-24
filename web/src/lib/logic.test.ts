@@ -61,6 +61,12 @@ test('the sentence at the top', () => {
   expect(say([{ ...one({})[0]!, online: false, reason: 'lost' }])).toBe('bad: router is not answering');
   expect(say([{ ...one({})[0]!, online: false, reason: 'reboot' }])).toBe('off: router is restarting');
   expect(say(one({}), [{ severity: 'critical' }])).toBe('bad: Internet is fine on one');
+  expect(say(one({ degraded: true }), [{ key: 'router/degraded:one', muted: true }])).toBe('info: Internet is poor on one');
+  const gone = (reason: string, more: Partial<Agent> = {}) => agent('pi', {}, { online: false, reason, ...more });
+  expect(say([gone('lost')])).toBe('bad: pi is not answering');
+  expect(say([...one({}), gone('stop')])).toBe('off: Internet is fine on one. pi has its agent stopped');
+  expect(say([gone('lost', { commands: [{ name: 'suspend' }] })])).toBe('good: Everything is fine'); // a PC that was turned off
+  expect(say([gone('lost')], [{ key: 'pi/offline', muted: true }])).toBe('good: Nothing else is wrong');
   expect(say([agent('pc')], [{}])).toBe('warn: it is hot');
   expect(say([agent('pc')], [{}, {}, { closed: 5 }])).toBe('warn: 2 problems');
 });
@@ -107,6 +113,8 @@ test('commands in words', () => {
   expect(L.commandText('route', { device: '192.0.2.5', link: 'two' }, named)).toBe('tv over two');
   expect(L.commandText('route', { device: '192.0.2.6', link: 'auto' }, named)).toBe('192.0.2.6 back to automatic');
   expect(L.commandText('wake', { machine: 'pc' })).toBe('wake pc');
+  expect(L.commandText('suspend', {}, named)).toBe('put router to sleep');
+  expect(L.commandText('constructor', {}, named)).toBe('constructor');
 });
 
 test('schedules read back as they were made', () => {

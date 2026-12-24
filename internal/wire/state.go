@@ -134,6 +134,9 @@ func DecodeState(module string, data json.RawMessage) (any, error) {
 			if !ValidName(k.Name) || seen[k.Name] {
 				return nil, fmt.Errorf("bad link name %q", Clean(k.Name, 40))
 			}
+			if k.CycleDay < 0 || k.CycleDay > 28 {
+				return nil, errors.New("a billing month can only start on day 1 to 28")
+			}
 			seen[k.Name] = true
 		}
 	}
@@ -149,7 +152,7 @@ func Tidy(v any) error { return tidy(reflect.ValueOf(v)) }
 
 const (
 	mostItems  = 256
-	mostNumber = 1e18
+	mostNumber = 1e15 // bytes, or a time in ms: JavaScript knows none after 8.64e15
 )
 
 func tidy(v reflect.Value) error {

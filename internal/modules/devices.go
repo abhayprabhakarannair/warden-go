@@ -125,8 +125,8 @@ func (d *Devices) Poll(ctx context.Context) (any, error) {
 			switch {
 			case wifi:
 				dev.Link, dev.Band, dev.Signal = "wifi", s.band, s.signal
-			case n.stale && old.dev.Link == "wifi":
-				continue // a phone that left
+			case old.dev.Link == "wifi":
+				continue // a phone that left, though the kernel takes a while to notice
 			case n.stale:
 				dev.Link = old.dev.Link // "" if it wasn't there before: could be a phone that left, too
 			default:
@@ -204,7 +204,7 @@ func parseNeighbour(line string) (n neighbour, ok bool) {
 	switch f[len(f)-1] {
 	case "PERMANENT", "REACHABLE":
 	case "DELAY", "PROBE":
-		n.rank = 1
+		n.rank, n.stale = 1, true
 	case "STALE":
 		n.rank, n.stale = 2, true
 	default: // FAILED, INCOMPLETE

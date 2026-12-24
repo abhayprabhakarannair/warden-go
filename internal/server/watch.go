@@ -185,6 +185,9 @@ func (a *Agent) known(key string) bool {
 		m, has := a.Modules[name]
 		return !has || m.At >= a.Seen
 	}
+	if d, ok := get[wire.UPS](a, "ups"); kind == "ups" && ok && d.Status == "unknown" {
+		return false
+	}
 	_, has := a.Modules[source[kind]]
 	return !has || a.fresh(source[kind])
 }

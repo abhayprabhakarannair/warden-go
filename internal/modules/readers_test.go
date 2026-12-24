@@ -7,10 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/abhayprabhakarannair/warden-go/internal/agent"
 	"github.com/abhayprabhakarannair/warden-go/internal/wire"
@@ -222,4 +226,70 @@ func TestBuild(t *testing.T) {
 	if err := new(Config).Build(agent.New("test", newWorld(t).host), nil); err == nil {
 		t.Fatal("an agent with nothing to do")
 	}
+}
+
+// An access point that knows one phone, and forgets sessions.
+func TestPhones(t *testing.T) {
+	w := newWorld(t)
+	phone, logins := true, 0
+	ap := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Method string
+			Params []any
+		}
+		json.NewDecoder(r.Body).Decode(&q)
+		session := fmt.Sprintf("s%d", (logins+1)/2) // each is good for two logins' time
+		result := `[6]`
+		switch {
+		case q.Method == "list":
+			result = `{"hostapd.phy0-ap0":{}}`
+		case q.Params[2] == "login":
+			logins += 2
+			result = fmt.Sprintf(`[0,{"ubus_rpc_session":"s%d"}]`, logins/2)
+		case q.Params[0] == session && phone:
+			result = `[0,{"freq":5180,"clients":{"02:00:00:00:00:0A":{"signal":-50}}}]`
+		case q.Params[0] == session:
+			result = `[0,{"freq":5180,"clients":{}}]`
+		}
+		fmt.Fprintf(rw, `{"jsonrpc":"2.0","id":1,"result":%s}`, result)
+	}))
+	defer ap.Close()
+	w.write("/etc/warden/ap-password", "x\n")
+	state := "REACHABLE"
+	w.host.Run = func(_ context.Context, argv ...string) (string, error) {
+		return "192.0.2.5 dev br-lan lladdr 02:00:00:00:00:05 " + state + "\n192.0.2.10 dev br-lan lladdr 02:00:00:00:00:0a " + state + "\n", nil
+	}
+	w.host.Ping = func(context.Context, string) (bool, error) { return false, nil }
+	d := &Devices{Host: w.host, Emit: w.emit, LAN: netip.MustParsePrefix("192.0.2.0/24"),
+		AP:       &AccessPoint{URL: ap.URL, User: "warden", PasswordFile: w.host.Path("/etc/warden/ap-password")},
+		Reserved: func(context.Context) (map[string]string, error) { return nil, nil }}
+	poll := func() (s string) {
+		out, err := d.Poll(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range out.(wire.Devices).Devices {
+			s += strings.TrimSpace(x.IP+" "+x.Link+" "+x.Band) + ", "
+		}
+		return s
+	}
+	both := "192.0.2.5 wired, 192.0.2.10 wifi 5 GHz, "
+	if got := poll(); got != both {
+		t.Fatal(got)
+	}
+	d.AP.session = "expired"
+	if got := poll(); got != both {
+		t.Fatal(got)
+	}
+	phone = false
+	for _, state = range []string{"REACHABLE", "STALE", "DELAY", "PROBE"} { // as the kernel goes through them
+		w.now = w.now.Add(5 * time.Second)
+		if got := poll(); got != both {
+			t.Fatalf("%s: a phone that left shows as %s", state, got)
+		}
+	}
+	w.now = w.now.Add(linger)
+	state = "PROBE"
+	poll()
+	w.expect("device_left")
 }

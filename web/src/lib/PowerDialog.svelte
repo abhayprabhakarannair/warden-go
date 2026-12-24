@@ -11,5 +11,5 @@
 </script>
 
 <Dialog title="{titles[name]} {agent}?" action={titles[name]} danger {onclose} run={() => { home.command(agent, name); }}>
-  <p>{name === 'suspend' ? 'Nothing here can wake it again: someone has to be at the machine.' : 'Unsaved work on it is lost.'}</p>
+  <p>{name === 'suspend' ? 'Nothing here can wake it now: someone has to be at the machine.' : 'Unsaved work on it is lost.'}</p>
 </Dialog>

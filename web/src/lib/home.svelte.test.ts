@@ -54,6 +54,18 @@ test('notices a connection that died without a word', () => {
   expect(home.live).toBe(true);
 });
 
+test('keeps the older rows someone loaded over a reconnect, unless there is a gap', () => {
+  const rows = (from: number, to: number) => Array.from({ length: from - to }, (_, i) => ({ id: from - i, at: from - i, agent: 'router', kind: 'x', data: {} }));
+  const s = streams[0]!;
+  s.say('hello', hello({ events: rows(300, 200) }));
+  home.events = [...home.events, ...rows(200, 0)];
+  home.moreEvents = false;
+  s.say('hello', hello({ events: rows(350, 250) }));
+  expect([home.events.length, home.events[0]!.id, home.moreEvents]).toEqual([350, 350, false]);
+  s.say('hello', hello({ events: rows(900, 800) }));
+  expect([home.events.length, home.moreEvents]).toEqual([100, true]);
+});
+
 test('stops when the session has ended', async () => {
   answer.mockReturnValue(Response.json({ error: 'log in first' }, { status: 401 }));
   streams[0]!.readyState = 2;
@@ -77,6 +89,16 @@ test('asks once, and says what came of it', async () => {
   await first;
   expect(home.waits('router', 'wake', 'pc')).toBe(false);
   expect(home.toast).toMatchObject({ text: 'Wake pc: no such machine', bad: true });
+});
+
+test('does not claim to know what it cannot', async () => {
+  vi.stubGlobal('fetch', async () => { throw new TypeError('Failed to fetch'); });
+  await home.command('router', 'wake', { machine: 'pc' });
+  expect(home.toast?.text).toBe('Wake pc: no answer. It may have happened.');
+  answer.mockReturnValue(Response.json({ error: 'agent is offline' }, { status: 409 }));
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => answer(url, init));
+  await home.command('router', 'wake', { machine: 'pc' });
+  expect(home.toast?.text).toBe('Not done: wake pc. Agent is offline.');
 });
 
 test('undoing a move restores what was there, with the time it had left', async () => {

@@ -3,6 +3,7 @@ package modules
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -85,6 +86,9 @@ func TestLinkQuality(t *testing.T) {
 	w.expect("link_degraded")
 	if s := poll(60, 25, 20); !s.Degraded { // 5 %: better, but not good
 		t.Fatalf("recovered at %v%%", *s.LossPct)
+	}
+	if s := poll(60, 0, 20); !s.Degraded || *s.LossPct != 0 {
+		t.Fatalf("good only just now: %+v", s)
 	}
 	if s := poll(60, 0, 20); s.Degraded {
 		t.Fatalf("%+v", s)
@@ -245,6 +249,64 @@ func TestDevices(t *testing.T) {
 	}
 }
 
+// mwan3track asks one target after another until one answers. A lost ping takes as long as its timeout, so the worse a
+// link is, the fewer samples there are.
+func TestLinkQualityAsMwan3Measures(t *testing.T) {
+	run := func(interval, timeout, seconds int, answers func(sec, target int) bool) (bad, events int) {
+		w := newWorld(t)
+		l := &Links{Host: w.host, Emit: w.emit, Links: []router.Link{{Name: "one", Interface: "wan1", Device: "eth1"}}}
+		w.write(router.TrackDir+"/wan1/STATUS", "online")
+		next, target := 0, 0
+		for sec := range seconds {
+			w.now = w.now.Add(time.Second)
+			for next <= sec {
+				file := fmt.Sprintf("%s/wan1/TRACK_%d", router.TrackDir, target)
+				if target == 2 {
+					target = 0
+					next += interval
+				} else if answers(sec, target) {
+					w.write(file, "up")
+					if target == 0 {
+						w.write(router.TrackDir+"/wan1/TRACK_1", "skipped")
+					}
+					target = 2
+				} else {
+					next += timeout
+					w.write(file, "down")
+					target++
+				}
+			}
+			if _, err := l.Poll(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if l.watch["one"].degraded && sec >= 60 {
+				bad++
+			}
+		}
+		return 100 * bad / (seconds - 60), len(w.events)
+	}
+	for _, timeout := range []int{2, 4} {
+		for _, loss := range []float64{0.01, 0.02, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5} {
+			random := rand.New(rand.NewPCG(1, 2))
+			bad, events := run(2, timeout, 1800, func(int, int) bool { return random.Float64() >= loss })
+			t.Logf("timeout %d s, %.0f %% loss: called bad %d %% of the time, %d events", timeout, loss*100, bad, events)
+			if loss >= 0.15 && bad < 85 || loss <= 0.01 && bad > 15 {
+				t.Errorf("timeout %d s, %.0f %% loss: called bad %d %% of the time", timeout, loss*100, bad)
+			}
+		}
+		random := rand.New(rand.NewPCG(3, 4))
+		if bad, _ := run(2, timeout, 150, func(int, int) bool { return random.Float64() >= 0.5 }); bad < 85 {
+			t.Errorf("timeout %d s: a link bad from the start is called bad only %d %% of the time", timeout, bad)
+		}
+		for dead := range 2 {
+			bad, events := run(2, timeout, 600, func(sec, target int) bool { return target != dead || sec < 120 || sec > 360 })
+			if bad > 0 || events > 0 {
+				t.Errorf("timeout %d s, target %d dead for a while: bad %d %% of the time", timeout, dead, bad)
+			}
+		}
+	}
+}
+
 // Without check_quality mwan3 measures no latency, and a target that is dead is not a dead link.
 func TestLinkQualityWithoutLatency(t *testing.T) {
 	w := newWorld(t)
@@ -275,8 +337,9 @@ func TestLinkQualityWithoutLatency(t *testing.T) {
 	if s := poll("some", "skipped"); !s.Degraded {
 		t.Fatalf("%+v", s)
 	}
+	poll("up", "skipped")
 	if s := poll("up", "skipped"); s.Degraded {
-		t.Fatalf("still bad after a minute without loss: %+v", s)
+		t.Fatalf("still bad after two minutes without loss: %+v", s)
 	}
 	w.write(router.TrackDir+"/wan1/STATUS", "disconnecting") // one round failed; mwan3 goes on using it
 	w.events = nil

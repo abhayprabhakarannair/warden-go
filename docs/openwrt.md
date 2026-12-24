@@ -5,6 +5,8 @@ Written for the TP-Link ER605 v2 (OpenWrt 25.12, mipsle); any router with mwan3 
 1. In the page, under More, add an agent called `router`.
 2. Put these into the image's `files/`:
 
+   (`dist/` is what `./build.sh` makes; a release has the same files.)
+
    | File | From |
    | --- | --- |
    | `/usr/bin/warden` (0755) | `dist/warden-linux-mipsle` |
@@ -25,7 +27,7 @@ A section that is there is on; leave out what you don't have. A misspelt key is 
 
 - `links`: in failover order. `interface` is the name in `/etc/config/mwan3`, `device` the one in `/sys/class/net` whose bytes are counted. `prefer` only tells the page which devices mwan3 itself sends over another link first.
 - `links.helper`: the socket of the root helper. Without it devices can't be moved to another link, and `devices` can't read the reservations.
-- Latency needs `option check_quality '1'` on mwan3's interfaces; loss works without. Both are over the last minute, so give the interfaces an `interval` of 2 seconds or less for them to mean much.
+- Latency needs `option check_quality '1'` on mwan3's interfaces; loss works without. Both are over the last minute, so give the interfaces `option interval '2'` and `option timeout '2'` for them to mean much: the defaults, 10 and 4, make few pings.
 - `devices.access_point`: an OpenWrt access point that tells who is on Wi-Fi. It needs the packages `rpcd`, `uhttpd` and `uhttpd-mod-ubus`, and a login that may do no more than this, in `/usr/share/rpcd/acl.d/warden.json`:
 
       { "warden": { "read": { "ubus": { "hostapd.*": ["get_clients"] } } } }
@@ -39,7 +41,7 @@ A section that is there is on; leave out what you don't have. A misspelt key is 
 
   This goes over the LAN unencrypted, so use a password that opens nothing else.
 
-- If the control plane's name resolves to a private address, dnsmasq's rebind protection drops the answer: add the name to `list rebind_domain` in `/etc/config/dhcp`.
+- If the control plane's name resolves to a private address, dnsmasq's rebind protection drops the answer: add the name to `list rebind_domain` in `/etc/config/dhcp` and run `/etc/init.d/dnsmasq restart`.
 
 To take it off again: `/etc/init.d/warden stop; /etc/init.d/warden disable`, then remove the files above. Stopping the helper removes its rules.
 

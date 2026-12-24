@@ -5,8 +5,8 @@
   import Segments from '../lib/Segments.svelte';
 
   let only = $state<'all' | 'asked' | 'problems'>('all');
-  // Only as far back as both lists go: what is older would look as if nothing had been asked then.
-  const since = $derived(Math.max(home.moreEvents ? home.events.at(-1)!.at : 0, home.moreCommands ? home.commands.at(-1)!.at : 0));
+  // Only as far back as every list shown goes: what is older would look as if nothing had been asked then.
+  const since = $derived(Math.max(only !== 'asked' && home.moreEvents ? home.events.at(-1)!.at : 0, home.moreCommands ? home.commands.at(-1)!.at : 0));
   const items = $derived([...(only === 'asked' ? [] : home.events), ...home.commands].filter(i => i.at >= since).sort((a, b) => b.at - a.at));
   let loading = $state(false);
   async function older() {

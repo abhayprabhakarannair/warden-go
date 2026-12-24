@@ -39,6 +39,22 @@ func TestConditions(t *testing.T) {
 	}
 }
 
+func TestUnknownIsNotOver(t *testing.T) {
+	r := newRig(t, Config{})
+	r.put("ups", `{"status":"battery"}`)
+	r.wait(time.Minute)
+	r.put("ups", `{"status":"unknown"}`)
+	r.wait(5 * time.Minute)
+	if open := r.open(); !strings.Contains(open, "ups=warning") {
+		t.Fatalf("over, though nobody knows: %q", open)
+	}
+	r.put("ups", `{"status":"mains"}`)
+	r.wait(2 * time.Minute)
+	if open := r.open(); open != "" {
+		t.Fatal(open)
+	}
+}
+
 // An alert ends only once it has been over for a minute.
 func TestAlertFlaps(t *testing.T) {
 	r := newRig(t, Config{})

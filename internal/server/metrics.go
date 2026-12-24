@@ -12,6 +12,7 @@ const (
 	keepLogs    = 400 * 24 * time.Hour
 	keepEvents  = 20_000 // of one agent
 	maxSeries   = 500    // of one agent
+	maxLinks    = 32     // of one agent, over all time
 )
 
 type seriesKey struct{ agent, metric string }
@@ -51,6 +52,12 @@ func (s *Store) saveMinute(now time.Time, means map[seriesKey]mean, counts map[c
 		}
 		for k, c := range counts {
 			var was count
+			var n int64
+			if err := tx.QueryRow("SELECT count(*) FROM counters WHERE agent = ? AND link <> ?", k.agent, k.link).Scan(&n); err != nil {
+				return err
+			} else if n >= maxLinks {
+				continue
+			}
 			err := tx.QueryRow("SELECT device, rx, tx FROM counters WHERE agent = ? AND link = ?", k.agent, k.link).Scan(&was.device, &was.rx, &was.tx)
 			if err != nil && err != sql.ErrNoRows {
 				return err
@@ -95,7 +102,8 @@ func (s *Store) tidy(now time.Time) error {
 			{"DELETE FROM hours WHERE t < ?", []any{now.Add(-keepHours).UnixMilli()}},
 			{"DELETE FROM events WHERE at < ?", []any{now.Add(-keepLogs).UnixMilli()}},
 			{`DELETE FROM events WHERE id IN (SELECT id FROM
-				(SELECT id, row_number() OVER (PARTITION BY agent ORDER BY at DESC, id DESC) AS n FROM events) WHERE n > ?)`, []any{keepEvents}},
+				(SELECT id, row_number() OVER (PARTITION BY agent ORDER BY at DESC, id DESC) AS n FROM events
+				WHERE kind NOT IN ('agent_token_created', 'agent_removed')) WHERE n > ?)`, []any{keepEvents}},
 			{"DELETE FROM commands WHERE at < ?", []any{now.Add(-keepLogs).UnixMilli()}},
 			{"DELETE FROM alerts WHERE closed > 0 AND closed < ?", []any{now.Add(-keepLogs).UnixMilli()}},
 		} {

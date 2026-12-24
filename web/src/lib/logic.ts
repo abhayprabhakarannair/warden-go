@@ -31,7 +31,7 @@ export function devices(agent: Agent, jobs: Job[] = []): Placed[] {
 
 const offline: Record<string, Power> = { suspend: 'asleep', shutdown: 'off', reboot: 'restarting', stop: 'stopped', never: 'new' };
 export type Power = 'on' | 'asleep' | 'off' | 'restarting' | 'waking' | 'stopped' | 'new' | 'lost' | 'unknown';
-export interface Box { name: string; power: Power; since: number; agent?: Agent; waker?: string; canWake?: boolean }
+export interface Box { name: string; power: Power; since: number; agent?: Agent; waker?: string }
 
 // Agents and the machines that can be woken are often the same thing; this is each of them once.
 export function machines(agents: Agent[]): Box[] {
@@ -41,7 +41,7 @@ export function machines(agents: Agent[]): Box[] {
       const power = waker.online && ['on', 'off', 'waking'].includes(m.power) ? (m.power as Power) : 'unknown';
       const box = out.get(m.name) ?? { name: m.name, power, since: m.since };
       out.set(m.name, {
-        ...box, canWake: true, waker: waker.online ? waker.name : box.waker,
+        ...box, waker: waker.online ? waker.name : box.waker,
         ...(power === 'waking' && !box.agent?.online && { power, since: m.since }),
       });
     }
@@ -52,9 +52,13 @@ export function machines(agents: Agent[]): Box[] {
 export const linkTone = (l: Link): Tone => (l.status !== 'online' ? 'bad' : l.degraded ? 'warn' : 'good');
 export const linkWord = (l: Link) => (l.status === 'offline' ? 'down' : l.status !== 'online' ? l.status : l.degraded ? 'bad' : '');
 
+// Whoever uses it may turn it off or close its lid, so its silence is no alarm; wardend sees it the same way.
+export const sleeps = (a: Agent | undefined) => offers(a, 'suspend');
+
 const silent: Record<string, string> = { shutdown: 'is off', reboot: 'is restarting', stop: 'has its agent stopped', suspend: 'is asleep' };
 
-// The one sentence at the top, from what is true now; alerts only come minutes later. Muted problems don't count.
+// The one sentence at the top, from what is true now; alerts only come minutes later. Muting a problem takes its alarm
+// away, not the fact that the link in use is poor.
 export function headline(live: boolean, agents: Agent[], alerts: Alert[]): { tone: Tone; text: string } {
   if (!live) return { tone: 'off', text: 'No connection to the control plane' };
   if (!agents.length) return { tone: 'off', text: 'No agents yet' };
@@ -64,17 +68,20 @@ export function headline(live: boolean, agents: Agent[], alerts: Alert[]): { ton
   const said: string[] = [], worse = (t: Tone) => { if (rank.indexOf(t) > rank.indexOf(tone)) tone = t; };
   for (const a of agents) {
     const links = data(a, 'links');
-    if (!links) continue;
     if (!a.online) {
+      if (!links && (sleeps(a) || !['lost', 'stop'].includes(a.reason ?? '') || muted.has(`${a.name}/offline`))) continue;
       worse(a.reason === 'lost' ? 'bad' : 'off');
       said.push(`${a.name} ${pick(silent, a.reason) ?? 'is not answering'}`);
       continue;
     }
+    if (!links) continue;
     if (!links.active) { worse('bad'); said.push('No internet'); continue; }
     const down = links.links.filter(l => l.status !== 'online' && !muted.has(`${a.name}/link:${l.name}`)).map(l => l.name);
     const bad = links.links.filter(l => linkTone(l) === 'warn' && !muted.has(`${a.name}/degraded:${l.name}`)).map(l => l.name);
     if (down.length || bad.length) worse('warn');
-    said.push(`Internet is ${bad.includes(links.active) ? 'poor' : 'fine'} on ${links.active}`);
+    const poor = links.links.some(l => l.name === links.active && l.degraded);
+    if (poor) worse('info');
+    said.push(`Internet is ${poor ? 'poor' : 'fine'} on ${links.active}`);
     const others = bad.filter(n => n !== links.active);
     if (others.length) said.push(`${list(others)} ${others.length > 1 ? 'are' : 'is'} bad`);
     if (down.length) said.push(`${list(down)} ${down.length > 1 ? 'are' : 'is'} down`);
@@ -84,7 +91,7 @@ export function headline(live: boolean, agents: Agent[], alerts: Alert[]): { ton
   for (const a of rest) worse(a.severity === 'critical' ? 'bad' : 'warn');
   if (!said.length) {
     if (agents.every(a => a.reason === 'never')) return { tone: 'off', text: 'Waiting for the first agent to connect' };
-    said.push(rest.length > 1 ? `${rest.length} problems` : (rest[0]?.text ?? 'Everything is fine'));
+    said.push(rest.length > 1 ? `${rest.length} problems` : (rest[0]?.text ?? (open.length ? 'Nothing else is wrong' : 'Everything is fine')));
   }
   return { tone, text: said.join('. ') };
 }
@@ -169,6 +176,9 @@ export function describe(e: Pick<LogEvent, 'kind' | 'data'>): [Tone, string] {
 }
 
 export function commandText(name: string, args: Record<string, string>, agent?: Agent) {
+  const box = agent?.name ?? 'a machine';
+  const power = pick({ suspend: `put ${box} to sleep`, shutdown: `shut ${box} down`, reboot: `restart ${box}` }, name);
+  if (power) return power;
   if (name === 'wake') return `wake ${args.machine}`;
   if (name !== 'route') return [name, ...Object.values(args)].join(' ');
   const device = (agent && data(agent, 'devices')?.devices.find(d => d.ip === args.device)?.name) || args.device;

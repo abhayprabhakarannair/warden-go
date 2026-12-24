@@ -37,13 +37,13 @@
         {const waits = $derived(home.waits(agent.name, 'route', d.ip))}
         <p>
           <span><b>{d.name || d.ip}</b> on {d.via || 'no link'}{#if d.via !== d.chosen}{' '}({d.why}){/if}{#if d.until}{' '}until {at(d.until, home.now)}{/if}</span>
-          {#if may}<button class="link" disabled={waits} aria-label="{d.name || d.ip} back to automatic" onclick={() => home.move(agent.name, d, 'auto')}>{waits ? 'Ending…' : 'End'}</button>{/if}
+          {#if may}<button class="link" aria-disabled={waits} aria-label="{d.name || d.ip} back to automatic" onclick={() => home.move(agent.name, d, 'auto')}>{waits ? 'Ending…' : 'End'}</button>{/if}
         </p>
       {/each}
       {#if may}
         <div class="buttons">
           {#each again as m (m.ip)}
-            <button disabled={home.waits(agent.name, 'route', m.ip)} onclick={() => home.move(agent.name, m.d, m.link, m.minutes)}>
+            <button aria-disabled={home.waits(agent.name, 'route', m.ip)} onclick={() => home.move(agent.name, m.d, m.link, m.minutes)}>
               {m.d.name || m.ip} → {m.link}{m.minutes ? ` · ${duration(m.minutes * MIN)}` : ''}
             </button>
           {/each}

@@ -160,6 +160,9 @@ func (s *Server) Route(ctx context.Context, agent, device, link, by string, life
 		}
 		return c, errors.Join(err, s.changeJobs("DELETE FROM jobs WHERE id = ?", back))
 	}
+	if c.Status != OK && back == 0 {
+		return c, nil // it may not have happened, and then the device still has to go back
+	}
 	if e := s.changeJobs("DELETE FROM jobs WHERE back AND id <> ? AND agent = ? AND args ->> 'device' = ?", back, agent, device); !errors.Is(e, ErrNotFound) {
 		err = errors.Join(err, e)
 	}

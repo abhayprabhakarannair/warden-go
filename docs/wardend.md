@@ -3,7 +3,7 @@
 `wardend` is one file and one SQLite database. It speaks HTTPS itself, or plain HTTP to a reverse proxy.
 
     podman build -t wardend --build-arg VERSION=$(git describe --tags --always) .
-    cp deploy/wardend/wardend.container ~/.config/containers/systemd/
+    install -D -m 0644 -t ~/.config/containers/systemd deploy/wardend/wardend.container
     systemctl --user daemon-reload && systemctl --user start wardend
     loginctl enable-linger   # else it stops when you log out
 
@@ -28,6 +28,10 @@ Everything else is in `wardend -h`: users, agents, backup, and the environment v
     podman exec systemd-wardend /wardend backup /data/copy.db
     podman cp systemd-wardend:/data/copy.db . && podman unshare rm "$(podman volume inspect wardend -f '{{.Mountpoint}}')/copy.db"
 
-To restore, stop `wardend` and put the copy in place of `wardend.db`, without the old `-wal` and `-shm` files next to it.
+To restore, put the copy in place of `wardend.db`, without the old `-wal` and `-shm` files next to it. Write over the file rather than replacing it: it has to go on belonging to the container's user.
+
+    systemctl --user stop wardend
+    podman unshare sh -c 'cd "$1" && cat > wardend.db && rm -f wardend.db-wal wardend.db-shm' sh "$(podman volume inspect wardend -f '{{.Mountpoint}}')" < copy.db
+    systemctl --user start wardend
 
 It keeps readings by the minute for a month, by the hour for 400 days, and events and commands for 400 days. Bytes per link and day are kept for good: three links make a thousand small rows a year.

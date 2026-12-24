@@ -15,6 +15,7 @@
   const words = (j: Job) => commandText(j.name, j.args, home.agent(j.agent));
 </script>
 
+<h1>More</h1>
 <section>
   <div class="bar"><h2>Schedule</h2>{#if home.admin && home.agents.some(a => a.commands.length)}<button class="primary" onclick={() => (adding = 'job')}>Add</button>{/if}</div>
   {#if home.jobs.length}

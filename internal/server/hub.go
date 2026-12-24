@@ -47,18 +47,16 @@ type Agent struct {
 
 // An agent may send this many messages at once and then this many a second. An honest one needs one or two.
 const (
-	burst = 1500 // a full outbox
-	pace  = 20
+	burst       = 1500 // a full outbox
+	pace        = 20
+	arrivalCost = 50 // messages that a connection counts for
 )
 
-// spend counts a message and returns how long to wait before reading the next.
-func (a *Agent) spend(now time.Time) time.Duration {
-	a.budget = min(burst, a.budget+now.Sub(a.paidAt).Seconds()*pace) - 1
+// spend counts messages and returns how long to wait before going on.
+func (a *Agent) spend(now time.Time, messages float64) time.Duration {
+	a.budget = max(min(burst, a.budget+now.Sub(a.paidAt).Seconds()*pace)-messages, -60*pace)
 	a.paidAt = now
-	if a.budget >= 0 {
-		return 0
-	}
-	return time.Second / pace
+	return time.Duration(max(0, -a.budget) / pace * float64(time.Second))
 }
 
 func (a *Agent) command(name string) (wire.CmdSpec, bool) {
@@ -223,10 +221,11 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 	hctx, done := context.WithTimeout(ctx, wire.Wait)
 	hello, err := wire.Read(hctx, c)
 	done()
-	if err != nil || hello.Type != wire.Hello || hello.Session == "" || len(hello.Session) > 64 || wire.Tidy(&hello.Commands) != nil || len(hello.Commands) > 32 {
+	if err != nil || hello.Type != wire.Hello || hello.Session == "" || len(hello.Session) > 64 || wire.CheckCommands(hello.Commands) != nil {
 		c.Close(websocket.StatusPolicyViolation, "expected hello")
 		return
 	}
+	time.Sleep(s.arrival(name))
 	if !s.online(name, digest(token), hello, c) {
 		return
 	}
@@ -257,6 +256,16 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.offline(name, c, reason)
+}
+
+// arrival is how long an agent has to wait before it is let in, so that one that keeps reconnecting can't fill the record.
+func (s *Server) arrival(name string) time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a := s.agents[name]; a != nil {
+		return a.spend(s.now(), arrivalCost)
+	}
+	return 0
 }
 
 func (s *Server) online(name, secret string, hello wire.Message, c *websocket.Conn) bool {
@@ -325,7 +334,7 @@ func (s *Server) take(name, session string, c *websocket.Conn, m wire.Message) (
 		return 0, errors.New("replaced")
 	}
 	now := s.now()
-	return a.spend(now), s.handle(a, session, m, now)
+	return a.spend(now, 1), s.handle(a, session, m, now)
 }
 
 func (s *Server) handle(a *Agent, session string, m wire.Message, now time.Time) error {

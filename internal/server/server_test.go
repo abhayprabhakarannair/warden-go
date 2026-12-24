@@ -14,6 +14,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"github.com/abhayprabhakarannair/warden-go/internal/wire"
 )
 
@@ -291,6 +293,39 @@ func TestNotifications(t *testing.T) {
 	}
 }
 
+func TestOneAgentCantFloodThePhone(t *testing.T) {
+	var got []string
+	hook := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = append(got, r.Header.Get("Title")) }))
+	defer hook.Close()
+	r := newRig(t, Config{Ntfy: hook.URL})
+	r.time = r.time.Truncate(time.Hour)
+	r.store.AddAgent("pc")
+	r.syncAgents()
+	flap := func(rounds int) {
+		for i := range rounds {
+			r.put("ups", `{"status":"`+[]string{"battery", "low"}[i%2]+`"}`)
+			r.wait(10 * time.Second)
+			r.notify(t.Context())
+		}
+	}
+	flap(200)
+	if len(got) != mostSent+1 || !strings.HasPrefix(got[mostSent], "Too many alerts about router") {
+		t.Fatalf("%d messages, the last %q", len(got), got[len(got)-1])
+	}
+	r.agents["pc"].Reason = "lost" // another one is still heard
+	r.wait(3 * time.Minute)
+	r.notify(t.Context())
+	if last := got[len(got)-1]; last != "pc is not answering" {
+		t.Fatal(last)
+	}
+	got = nil
+	r.time = r.time.Truncate(time.Hour).Add(time.Hour)
+	flap(4)
+	if len(got) == 0 {
+		t.Fatal("silent for good")
+	}
+}
+
 func TestUsage(t *testing.T) {
 	r := newRig(t, Config{})
 	r.time = time.Date(2030, 3, 20, 12, 0, 0, 0, time.UTC)
@@ -438,6 +473,44 @@ func TestLateJobs(t *testing.T) {
 	}
 }
 
+// The user asks for "automatic", and nobody answers.
+func TestTheWayBackSurvivesSilence(t *testing.T) {
+	r := newRig(t, Config{})
+	token, err := r.store.AddAgent("pi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.syncAgents()
+	srv := httptest.NewServer(r.h)
+	defer srv.Close()
+	c, _, err := websocket.Dial(t.Context(), srv.URL+wire.Path, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + token}}, Subprotocols: []string{wire.Protocol}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	spec := wire.CmdSpec{Name: "route", Args: []wire.ArgSpec{{Name: "device"}, {Name: "link", Options: []string{"auto", "two"}}}}
+	if err := wire.Send(t.Context(), c, wire.Message{Type: wire.Hello, Session: "s", Commands: []wire.CmdSpec{spec}}); err != nil {
+		t.Fatal(err)
+	}
+	for online := false; !online; time.Sleep(time.Millisecond) {
+		r.mu.Lock()
+		online = r.agents["pi"].Online
+		r.mu.Unlock()
+	}
+	if _, err := r.store.addJob(Job{Agent: "pi", Name: "route", Args: map[string]string{"device": "192.0.2.5", "link": "auto"}, Next: r.time.Add(time.Hour).UnixMilli(), Back: true}); err != nil {
+		t.Fatal(err)
+	}
+	soon, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer stop()
+	if log, err := r.Route(soon, "pi", "192.0.2.5", "auto", "me", 0); err != nil || log.Status == OK {
+		t.Fatal(log, err)
+	}
+	if jobs, _ := r.store.Jobs(); len(jobs) != 1 {
+		t.Fatal("nobody knows whether it went back, and nothing will try again")
+	}
+}
+
 func TestTheWayBack(t *testing.T) {
 	r := newRig(t, Config{})
 	a := r.agents["router"]
@@ -516,6 +589,7 @@ func TestWhatAnAgentCanSay(t *testing.T) {
 	for data, ok := range map[string]bool{
 		`{"links":[{"name":"one","status":"online"}]}`:                             true,
 		`{"links":[{"name":"one","rx_bytes":18446744073709551615}]}`:               false,
+		`{"links":[{"name":"one","cycle_day":29}]}`:                                false,
 		`{"links":[{"name":"one","loss_pct":1e308}]}`:                              false,
 		`{"links":[{"name":{"onclick":"x"}}]}`:                                     false,
 		`{"links":[{"name":"a\nb"}]}`:                                              false,
@@ -539,9 +613,9 @@ func TestWhatAnAgentCanSay(t *testing.T) {
 
 	var wait time.Duration
 	for range burst + 1 {
-		wait = a.spend(r.time)
+		wait = a.spend(r.time, 1)
 	}
-	if wait == 0 || a.spend(r.time.Add(time.Minute)) != 0 {
+	if wait == 0 || a.spend(r.time.Add(time.Minute), 1) != 0 {
 		t.Fatal("an agent may flood us", wait)
 	}
 }

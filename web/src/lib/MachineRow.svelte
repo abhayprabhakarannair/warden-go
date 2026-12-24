@@ -2,7 +2,7 @@
   import { MIN, bytes, degrees, duration, memory, percent, plain } from './format';
   import { home } from './home.svelte';
   import Icon from './Icon.svelte';
-  import { data, offers, pick, type Box, type Power, type Tone } from './logic';
+  import { data, offers, pick, sleeps, type Box, type Power, type Tone } from './logic';
   import Meter from './Meter.svelte';
   import PowerDialog, { type PowerCommand } from './PowerDialog.svelte';
   import When from './When.svelte';
@@ -14,16 +14,23 @@
   const battery: Record<string, string> = { mains: 'on mains', battery: 'on battery', low: 'battery nearly empty' };
 
   let { box }: { box: Box } = $props();
-  const [tone, word] = $derived(words[box.power]);
   const agent = $derived(box.agent);
+  const word = $derived(words[box.power][1]), tone = $derived(box.power === 'lost' && sleeps(agent) ? 'off' : words[box.power][0]);
   const system = $derived(data(agent, 'system')), adblock = $derived(data(agent, 'adblock')), ups = $derived(data(agent, 'ups'));
   const hot = $derived(data(agent, 'sensors')?.temps.toSorted((a, b) => b.c - a.c)[0]);
   const troubles = $derived(box.power === 'on' ? Object.entries(agent?.modules ?? {}).filter(([, m]) => m.error) : []);
 
   const may = $derived(home.admin && home.live);
   const can = (name: PowerCommand) => may && box.power === 'on' && offers(agent, name);
-  const wakable = $derived(may && !!box.waker && !['on', 'waking', 'new'].includes(box.power));
+  const sleep = $derived(can('suspend')), wakable = $derived(may && !!box.waker && !['on', 'new'].includes(box.power));
+  const busy = $derived(sleep ? home.waits(box.name, 'suspend') : box.power === 'waking' || home.waits(box.waker, 'wake', box.name));
   let asking = $state<PowerCommand>();
+  function press() {
+    if (busy) return;
+    if (!sleep) home.command(box.waker!, 'wake', { machine: box.name });
+    else if (box.waker) home.command(box.name, 'suspend');
+    else asking = 'suspend';
+  }
 </script>
 
 <div class="item machine">
@@ -60,18 +67,15 @@
     {/if}
     {#if can('reboot') || can('shutdown')}
       <div class="buttons">
-        {#if can('reboot')}<button disabled={home.waits(box.name, 'reboot')} onclick={() => (asking = 'reboot')}>{home.waits(box.name, 'reboot') ? 'Restarting…' : 'Restart'}</button>{/if}
-        {#if can('shutdown')}<button disabled={home.waits(box.name, 'shutdown')} onclick={() => (asking = 'shutdown')}>{home.waits(box.name, 'shutdown') ? 'Shutting down…' : 'Shut down'}</button>{/if}
+        {#if can('reboot')}<button aria-disabled={home.waits(box.name, 'reboot')} onclick={() => (asking = 'reboot')}>{home.waits(box.name, 'reboot') ? 'Restarting…' : 'Restart'}</button>{/if}
+        {#if can('shutdown')}<button aria-disabled={home.waits(box.name, 'shutdown')} onclick={() => (asking = 'shutdown')}>{home.waits(box.name, 'shutdown') ? 'Shutting down…' : 'Shut down'}</button>{/if}
       </div>
     {/if}
   </details>
-  {#if can('suspend')}
-    <button aria-label="Sleep {box.name}" disabled={home.waits(box.name, 'suspend')} onclick={() => (box.canWake ? home.command(box.name, 'suspend') : (asking = 'suspend'))}>
-      {home.waits(box.name, 'suspend') ? 'Sleeping…' : 'Sleep'}
-    </button>
-  {:else if wakable}
-    <button class="primary" aria-label="Wake {box.name}" disabled={home.waits(box.waker, 'wake', box.name)} onclick={() => home.command(box.waker!, 'wake', { machine: box.name })}>
-      {home.waits(box.waker, 'wake', box.name) ? 'Waking…' : 'Wake'}
+  <!-- One button, so that whoever pressed it doesn't lose their place when it turns into the other. -->
+  {#if sleep || wakable}
+    <button class={{ primary: !sleep }} aria-label="{sleep ? 'Sleep' : 'Wake'} {box.name}" aria-disabled={busy} onclick={press}>
+      {sleep ? (busy ? 'Sleeping…' : 'Sleep') : busy ? 'Waking…' : 'Wake'}
     </button>
   {/if}
   {#if troubles.length}

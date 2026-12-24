@@ -19,11 +19,12 @@
 
   async function submit(e: SubmitEvent & { currentTarget: HTMLFormElement }) {
     e.preventDefault();
+    if (!run) return;
     const form = new FormData(e.currentTarget, e.submitter);
     busy = true;
     problem = '';
     try {
-      await run?.(form);
+      await run(form);
       dialog.close();
     } catch (err) { problem = `${upper(message(err))}.`; }
     busy = false;
@@ -31,7 +32,10 @@
 </script>
 
 <dialog bind:this={dialog} aria-labelledby={id} closedby={keep ? 'none' : 'any'} {onclose}
-  oncancel={e => keep && e.preventDefault()} {@attach el => el.showModal()}>
+  oncancel={e => keep && e.preventDefault()} {@attach el => {
+    el.showModal();
+    return () => onclose(); // also when what it is about goes away, so that it doesn't open again by itself
+  }}>
   <form onsubmit={submit}>
     <h2 {id}>{title}</h2>
     <fieldset disabled={busy}>{@render children()}</fieldset>

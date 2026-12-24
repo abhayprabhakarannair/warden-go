@@ -14,21 +14,28 @@
   });
   let picked = $state('');
   const span = $derived(picked in spans ? picked : d.until ? Object.keys(spans)[0]! : '2 hours');
+
+  // Not a submit button: Enter on a duration would press the first of them.
+  function choose(e: MouseEvent & { currentTarget: HTMLElement }, link: string) {
+    home.move(agent, d, link, spans[span]);
+    e.currentTarget.closest('dialog')?.close();
+  }
 </script>
 
-<Dialog title={d.name || d.ip} {onclose} run={form => { home.move(agent, d, `${form.get('link')}`, spans[span]); }}>
+<Dialog title={d.name || d.ip} {onclose}>
   <p>Uses {d.via || 'no link'} now{d.why && `, ${d.why}`}{d.until ? ` until ${at(d.until, home.now)}` : ''}.</p>
   <fieldset class="pills">
     <legend>For how long</legend>
     {#each Object.keys(spans) as text (text)}
-      <label><input type="radio" name="for" value={text} checked={text === span} onchange={() => (picked = text)} /><span>{text}</span></label>
+      <!-- svelte-ignore a11y_autofocus (it is in a dialog) -->
+      <label><input type="radio" name="for" value={text} autofocus={text === span} checked={text === span} onchange={() => (picked = text)} /><span>{text}</span></label>
     {/each}
   </fieldset>
   <div class="choices">
     {#each links as l (l.name)}
-      <button name="link" value={l.name}><Icon name={linkTone(l)} /><b>{l.name}</b><span class="muted">{linkWord(l) || (d.via === l.name ? 'in use' : '')}</span></button>
+      <button type="button" onclick={e => choose(e, l.name)}><Icon name={linkTone(l)} /><b>{l.name}</b><span class="muted">{linkWord(l) || (d.via === l.name ? 'in use' : '')}</span></button>
     {/each}
-    {#if d.chosen !== 'auto'}<button name="link" value="auto"><b>Back to automatic</b></button>{/if}
+    {#if d.chosen !== 'auto'}<button type="button" onclick={e => choose(e, 'auto')}><b>Back to automatic</b></button>{/if}
   </div>
   <p class="muted">If the link goes down or bad, the device uses another until it is back.</p>
 </Dialog>
