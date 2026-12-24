@@ -190,11 +190,6 @@ func (s *Server) own(agent, kind string, data map[string]any) {
 	}
 }
 
-const (
-	pingEvery = 15 * time.Second
-	pingWait  = 10 * time.Second
-)
-
 // serveAgent is one agent's connection.
 func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -225,8 +220,8 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(context.Background()) // r.Context ends when a hijacked handler's server says so
 	defer cancel()
 
-	hctx, done := context.WithTimeout(ctx, pingWait)
-	hello, err := read(hctx, c)
+	hctx, done := context.WithTimeout(ctx, wire.Wait)
+	hello, err := wire.Read(hctx, c)
 	done()
 	if err != nil || hello.Type != wire.Hello || hello.Session == "" || len(hello.Session) > 64 || wire.Tidy(&hello.Commands) != nil || len(hello.Commands) > 32 {
 		c.Close(websocket.StatusPolicyViolation, "expected hello")
@@ -236,24 +231,12 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(pingEvery):
-			}
-			p, done := context.WithTimeout(ctx, pingWait)
-			err := c.Ping(p)
-			done()
-			if err != nil {
-				c.CloseNow() // ends the read below
-				return
-			}
-		}
+		wire.Watch(ctx, c)
+		c.CloseNow() // ends the read below
 	}()
 	reason := "lost"
 	for {
-		m, err := read(ctx, c)
+		m, err := wire.Read(ctx, c)
 		if err != nil {
 			break
 		}
@@ -266,7 +249,7 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 		wait, err := s.take(name, hello.Session, c, m)
 		time.Sleep(wait)
 		if err == nil && (m.Type == wire.Event || m.Type == wire.Result) {
-			err = send(ctx, c, wire.Message{Type: wire.Ack, Seq: m.Seq})
+			err = wire.Send(ctx, c, wire.Message{Type: wire.Ack, Seq: m.Seq})
 		}
 		if err != nil {
 			log.Printf("%s: %v", name, err)
@@ -274,14 +257,6 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.offline(name, c, reason)
-}
-
-func read(ctx context.Context, c *websocket.Conn) (m wire.Message, err error) {
-	_, b, err := c.Read(ctx)
-	if err != nil {
-		return m, err
-	}
-	return m, json.Unmarshal(b, &m)
 }
 
 func (s *Server) online(name, secret string, hello wire.Message, c *websocket.Conn) bool {
@@ -391,16 +366,6 @@ func (s *Server) handle(a *Agent, session string, m wire.Message, now time.Time)
 	return nil // anything else is from a newer agent
 }
 
-func send(ctx context.Context, c *websocket.Conn, m wire.Message) error {
-	b, err := json.Marshal(m)
-	if err != nil {
-		return err
-	}
-	ctx, done := context.WithTimeout(ctx, 5*time.Second)
-	defer done()
-	return c.Write(ctx, websocket.MessageText, b)
-}
-
 // finish records a command's outcome. It needs s.mu.
 func (s *Server) finish(id, agent, status, output string) error {
 	c, err := s.store.finishCommand(id, agent, status, output, s.now().UnixMilli())
@@ -425,10 +390,8 @@ func (r Refused) Error() string { return string(r) }
 // ErrOffline means the agent isn't connected, so nothing was sent.
 var ErrOffline = errors.New("the agent is offline")
 
-// errBroken means the connection broke while sending, so it may have arrived.
-var errBroken = fmt.Errorf("%w: the connection broke, so it may still have happened", ErrOffline)
-
-// Do sends a command and waits up to wait for its result; without one in time it returns the command as Sent.
+// Do sends a command and waits up to wait for its result. Without one in time it returns the command as Sent, and as Lost
+// if the connection broke: part of it may have gone out, so nobody can say that nothing happened.
 func (s *Server) Do(ctx context.Context, agent, name string, args map[string]string, by string, wait time.Duration) (CommandLog, error) {
 	if args == nil {
 		args = map[string]string{}
@@ -458,16 +421,14 @@ func (s *Server) Do(ctx context.Context, agent, name string, args map[string]str
 	s.mu.Unlock()
 
 	// Not ctx: a page closed right now would take the agent's connection down with it.
-	if err := send(context.WithoutCancel(ctx), conn, wire.Message{Type: wire.Command, ID: c.ID, Name: name, Args: args, At: c.At}); err != nil {
+	if err := wire.Send(context.WithoutCancel(ctx), conn, wire.Message{Type: wire.Command, ID: c.ID, Name: name, Args: args, At: c.At}); err != nil {
 		conn.CloseNow()
 		s.mu.Lock()
-		defer s.mu.Unlock()
-		delete(s.waiting, c.ID)
-		// Part of it may have gone out, so this can't promise that nothing happened.
-		if err := s.finish(c.ID, agent, Lost, "the connection broke while sending"); err != nil {
+		err := s.finish(c.ID, agent, Lost, "the connection broke while sending")
+		s.mu.Unlock()
+		if err != nil {
 			log.Printf("command %s: %v", c.ID, err)
 		}
-		return c, errBroken
 	}
 	select {
 	case c = <-result:

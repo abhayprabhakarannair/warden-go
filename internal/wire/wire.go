@@ -4,6 +4,7 @@ package wire
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 )
 
 // Path is where the control plane accepts agents, and Protocol the WebSocket subprotocol both must name.
@@ -88,14 +89,7 @@ func (c CmdSpec) Check(args map[string]string) string {
 		if !ok || v == "" || len(v) > 64 {
 			return "bad or missing argument " + a.Name
 		}
-		if len(a.Options) == 0 {
-			continue
-		}
-		found := false
-		for _, o := range a.Options {
-			found = found || o == v
-		}
-		if !found {
+		if len(a.Options) > 0 && !slices.Contains(a.Options, v) {
 			return "unknown " + a.Name + " " + v
 		}
 	}

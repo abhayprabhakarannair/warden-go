@@ -23,11 +23,11 @@ type Store struct{ db *sql.DB }
 // Each entry is applied once, in order; add new ones at the end.
 var migrations = []string{`
 CREATE TABLE agents (
-	name TEXT PRIMARY KEY, secret TEXT NOT NULL UNIQUE, created INTEGER NOT NULL,
+	name TEXT PRIMARY KEY, secret TEXT NOT NULL UNIQUE,
 	seen INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT 'never',
 	version TEXT NOT NULL DEFAULT '', commands TEXT NOT NULL DEFAULT '[]', modules TEXT NOT NULL DEFAULT '{}'
 ) STRICT;
-CREATE TABLE users (name TEXT PRIMARY KEY, role TEXT NOT NULL, secret TEXT NOT NULL UNIQUE, created INTEGER NOT NULL) STRICT;
+CREATE TABLE users (name TEXT PRIMARY KEY, role TEXT NOT NULL, secret TEXT NOT NULL UNIQUE) STRICT;
 CREATE TABLE sessions (
 	secret TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES users(name) ON DELETE CASCADE, seen INTEGER NOT NULL
 ) STRICT;
@@ -175,14 +175,16 @@ func affected(r sql.Result, err error) error {
 	return nil
 }
 
+const errName = Refused("a name is lower-case letters, digits, - and _, at most 31 of them")
+
 // AddAgent creates an agent, or gives an existing one a new token, and returns the token. It can't be shown again.
 func (s *Store) AddAgent(name string) (string, error) {
 	if !wire.ValidName(name) {
-		return "", fmt.Errorf("bad name %q: lower-case letters, digits, - and _, at most 31", name)
+		return "", errName
 	}
 	token := newSecret("wa_")
-	_, err := s.db.Exec(`INSERT INTO agents (name, secret, created) VALUES (?, ?, ?)
-		ON CONFLICT (name) DO UPDATE SET secret = excluded.secret`, name, digest(token), time.Now().UnixMilli())
+	_, err := s.db.Exec(`INSERT INTO agents (name, secret) VALUES (?, ?)
+		ON CONFLICT (name) DO UPDATE SET secret = excluded.secret`, name, digest(token))
 	return token, err
 }
 
@@ -267,24 +269,23 @@ const (
 
 // User is a person or a script.
 type User struct {
-	Name    string `json:"name"`
-	Role    string `json:"role"`
-	Created int64  `json:"created"`
+	Name string `json:"name"`
+	Role string `json:"role"`
 }
 
 // AddUser creates a user, or gives an existing one a new password and role, and returns the password. Old sessions end.
 func (s *Store) AddUser(name, role string) (string, error) {
 	if !wire.ValidName(name) {
-		return "", fmt.Errorf("bad name %q: lower-case letters, digits, - and _, at most 31", name)
+		return "", errName
 	}
 	if role != Viewer && role != Admin {
 		return "", fmt.Errorf("role must be %s or %s", Viewer, Admin)
 	}
 	password := newSecret("")
 	return password, s.tx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`INSERT INTO users (name, role, secret, created) VALUES (?, ?, ?, ?)
+		if _, err := tx.Exec(`INSERT INTO users (name, role, secret) VALUES (?, ?, ?)
 			ON CONFLICT (name) DO UPDATE SET secret = excluded.secret, role = excluded.role`,
-			name, role, digest(password), time.Now().UnixMilli()); err != nil {
+			name, role, digest(password)); err != nil {
 			return err
 		}
 		_, err := tx.Exec("DELETE FROM sessions WHERE user = ?", name)
@@ -297,11 +298,11 @@ func (s *Store) RemoveUser(name string) error {
 	return affected(s.db.Exec("DELETE FROM users WHERE name = ?", name))
 }
 
-func scanUser(r rowScanner) (u User, err error) { return u, r.Scan(&u.Name, &u.Role, &u.Created) }
+func scanUser(r rowScanner) (u User, err error) { return u, r.Scan(&u.Name, &u.Role) }
 
 // Users lists every user.
 func (s *Store) Users() ([]User, error) {
-	return rows(s, scanUser, "SELECT name, role, created FROM users ORDER BY name")
+	return rows(s, scanUser, "SELECT name, role FROM users ORDER BY name")
 }
 
 func one[T any](list []T, err error) (v T, _ error) {
@@ -315,7 +316,7 @@ func one[T any](list []T, err error) (v T, _ error) {
 }
 
 func (s *Store) userByPassword(name, password string) (User, error) {
-	return one(rows(s, scanUser, "SELECT name, role, created FROM users WHERE name = ? AND secret = ?", name, digest(password)))
+	return one(rows(s, scanUser, "SELECT name, role FROM users WHERE name = ? AND secret = ?", name, digest(password)))
 }
 
 const sessionLife = 30 * 24 * time.Hour
@@ -331,7 +332,7 @@ func (s *Store) newSession(user string, now time.Time) (string, error) {
 
 func (s *Store) userBySession(cookie string, now time.Time) (User, error) {
 	id := digest(cookie)
-	u, err := one(rows(s, scanUser, `SELECT u.name, u.role, u.created FROM sessions s JOIN users u ON u.name = s.user
+	u, err := one(rows(s, scanUser, `SELECT u.name, u.role FROM sessions s JOIN users u ON u.name = s.user
 		WHERE s.secret = ? AND s.seen >= ?`, id, now.Add(-sessionLife).UnixMilli()))
 	if err != nil {
 		return u, err

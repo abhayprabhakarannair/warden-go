@@ -23,7 +23,7 @@ type userKey struct{}
 
 func who(r *http.Request) User { u, _ := r.Context().Value(userKey{}).(User); return u }
 
-// Handler serves agents, the API and the page.
+// Handler serves agents, the API and, if there is one, the page.
 func (s *Server) Handler(page fs.FS) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+wire.Path, s.serveAgent)
@@ -34,7 +34,21 @@ func (s *Server) Handler(page fs.FS) http.Handler {
 		}
 		fmt.Fprintln(w, "ok")
 	})
-	mux.Handle("GET /", http.FileServerFS(page))
+	if page == nil {
+		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "this wardend was built without its page: build it with ./build.sh", http.StatusNotFound)
+		})
+	} else {
+		files := http.FileServerFS(page)
+		mux.Handle("GET /", files)
+		mux.HandleFunc("GET /assets/", func(w http.ResponseWriter, r *http.Request) {
+			// Their names change with what is in them. A name that isn't there may be soon.
+			if _, err := fs.Stat(page, r.URL.Path[1:]); err == nil {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
+			files.ServeHTTP(w, r)
+		})
+	}
 	mux.HandleFunc("POST /api/login", s.login)
 
 	see := func(pattern string, h func(*http.Request) (any, error)) { mux.HandleFunc(pattern, s.api(Viewer, h)) }
@@ -129,9 +143,6 @@ func (s *Server) Handler(page fs.FS) http.Handler {
 		}
 		if err := body(r, &in); err != nil {
 			return nil, err
-		}
-		if !wire.ValidName(in.Name) {
-			return nil, Refused("bad name: lower-case letters, digits, - and _, at most 31")
 		}
 		token, err := s.store.AddAgent(in.Name)
 		if err != nil {

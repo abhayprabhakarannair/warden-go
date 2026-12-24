@@ -58,13 +58,13 @@ func (s *Store) saveMinute(now time.Time, means map[seriesKey]mean, counts map[c
 			if _, e := tx.Exec("INSERT OR REPLACE INTO counters VALUES (?, ?, ?, ?, ?)", k.agent, k.link, c.device, int64(c.rx), int64(c.tx)); e != nil {
 				return e
 			}
-			rx, tx1 := since(was.rx, c.rx), since(was.tx, c.tx)
-			if err == sql.ErrNoRows || was.device != c.device || rx+tx1 == 0 { // the first count is a starting point, not traffic
+			down, up := traffic(was.rx, c.rx), traffic(was.tx, c.tx)
+			if err == sql.ErrNoRows || was.device != c.device || down+up == 0 { // the first count is a starting point, not traffic
 				continue
 			}
 			if _, err := tx.Exec(`INSERT INTO usage VALUES (?, ?, ?, ?, ?)
 				ON CONFLICT DO UPDATE SET rx = rx + excluded.rx, tx = tx + excluded.tx`,
-				k.agent, k.link, now.Format(time.DateOnly), int64(rx), int64(tx1)); err != nil {
+				k.agent, k.link, now.Format(time.DateOnly), int64(down), int64(up)); err != nil {
 				return err
 			}
 		}
@@ -72,8 +72,8 @@ func (s *Store) saveMinute(now time.Time, means map[seriesKey]mean, counts map[c
 	})
 }
 
-// since is the traffic between two counts. A smaller one means the router restarted and counted from zero.
-func since(was, now uint64) uint64 {
+// traffic is what went by between two counts. A smaller one means the router restarted and counted from zero.
+func traffic(was, now uint64) uint64 {
 	if now < was {
 		return now
 	}

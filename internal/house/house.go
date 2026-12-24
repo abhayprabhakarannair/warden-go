@@ -22,7 +22,7 @@ import (
 	"golang.org/x/net/ipv4"
 )
 
-// Host is the outside world. The zero value of each field is not usable; start from Real.
+// Host is the outside world. A test fills in only what it uses.
 type Host struct {
 	Root string // prefix for every file read, "" on a real machine
 	Now  func() time.Time

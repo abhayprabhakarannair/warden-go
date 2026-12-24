@@ -3,6 +3,7 @@
 set -eu
 cd "$(dirname "$0")"
 version=${1:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}
+(cd web && npm ci --no-audit --no-fund && npm run build) # wardend carries the page
 rm -rf dist
 mkdir dist
 build() { # command, arch, name

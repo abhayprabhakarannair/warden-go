@@ -6,3 +6,6 @@
 *.db-shm
 *.db-wal
 .git
+/web/node_modules/
+/web/dist/*
+!/web/dist/.gitkeep

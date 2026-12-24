@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -48,8 +49,9 @@ func run(listen string) error {
 	router, err1 := store.AddAgent("router")
 	pc, err2 := store.AddAgent("desktop")
 	password, err3 := store.AddUser("demo", server.Admin)
-	if err1 != nil || err2 != nil || err3 != nil {
-		return fmt.Errorf("setting up: %v %v %v", err1, err2, err3)
+	guest, err4 := store.AddUser("guest", server.Viewer)
+	if err := errors.Join(err1, err2, err3, err4); err != nil {
+		return err
 	}
 	if err := past(path); err != nil {
 		return err
@@ -65,7 +67,7 @@ func run(listen string) error {
 	if !l.Addr().(*net.TCPAddr).IP.IsLoopback() {
 		return fmt.Errorf("%s: the demo only listens on this machine", listen)
 	}
-	h := &http.Server{Handler: s.Handler(web.Files), BaseContext: func(net.Listener) context.Context { return ctx }}
+	h := &http.Server{Handler: s.Handler(web.Page()), BaseContext: func(net.Listener) context.Context { return ctx }}
 	go h.Serve(l)
 	defer h.Close()
 	go s.Run(ctx)
@@ -97,7 +99,7 @@ func run(listen string) error {
 			}
 		}
 	}()
-	fmt.Printf("\n  %s\n  name      demo\n  password  %s\n\n", url, password)
+	fmt.Printf("\n  %s\n  name      demo\n  password  %s\n\n  To look only: guest, %s\n\n", url, password, guest)
 	return home.Router(agent.Server{URL: url, Token: router})
 }
 

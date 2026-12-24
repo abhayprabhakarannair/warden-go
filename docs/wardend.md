@@ -2,9 +2,12 @@
 
 `wardend` is one file and one SQLite database. It speaks HTTPS itself, or plain HTTP to a reverse proxy.
 
-    podman build -t wardend .
+    podman build -t wardend --build-arg VERSION=$(git describe --tags --always) .
     cp deploy/wardend/wardend.container ~/.config/containers/systemd/
     systemctl --user daemon-reload && systemctl --user start wardend
+    loginctl enable-linger   # else it stops when you log out
+
+Give each build its own `VERSION`: an open page reloads itself when it changes.
 
 Without a container, `./build.sh` puts `wardend-linux-*` in `dist/`; run it with a unit of your own.
 
@@ -20,6 +23,11 @@ Everything else is in `wardend -h`: users, agents, backup, and the environment v
 
 **Alerts.** `WARDEND_NTFY` is a topic's address. Anyone who knows a topic on ntfy.sh can read it, so choose a long random name.
 
-**Backup.** `wardend backup <file>` copies the database while it runs. The file lists every device on the LAN: keep it private.
+**Backup.** `wardend backup <file>` copies the database while it runs. The file lists every device on the LAN: keep it private. In the container, write it to `/data` and copy it out:
 
-It keeps readings by the minute for a month, by the hour for 400 days, and events and commands for 400 days.
+    podman exec systemd-wardend /wardend backup /data/copy.db
+    podman cp systemd-wardend:/data/copy.db . && podman unshare rm "$(podman volume inspect wardend -f '{{.Mountpoint}}')/copy.db"
+
+To restore, stop `wardend` and put the copy in place of `wardend.db`, without the old `-wal` and `-shm` files next to it.
+
+It keeps readings by the minute for a month, by the hour for 400 days, and events and commands for 400 days. Bytes per link and day are kept for good: three links make a thousand small rows a year.

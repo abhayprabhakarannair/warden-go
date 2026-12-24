@@ -154,7 +154,7 @@ func (s *Server) Route(ctx context.Context, agent, device, link, by string, life
 		}
 	}
 	c, err := s.Do(ctx, agent, "route", map[string]string{"device": device, "link": link}, by, 15*time.Second)
-	if err != nil && !errors.Is(err, errBroken) || c.Status == Failed {
+	if err != nil || c.Status == Failed {
 		if back == 0 {
 			return c, err
 		}
@@ -260,7 +260,7 @@ func nextRun(expr string, t time.Time) (time.Time, error) {
 		return sets[3][int(d.Month())] && dom && dow
 	}
 	n := t.Truncate(time.Minute).Add(time.Minute)
-	for end := t.AddDate(5, 0, 0); n.Before(end); { // 29 February is at most eight years apart, but not in ours
+	for end := t.AddDate(5, 0, 0); n.Before(end); { // long enough for any 29 February before 2096
 		if !fits(n) {
 			next := time.Date(n.Year(), n.Month(), n.Day()+1, 0, 0, 0, 0, n.Location())
 			if !next.After(n) { // a midnight that a clock change skips

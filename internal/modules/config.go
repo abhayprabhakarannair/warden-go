@@ -148,26 +148,25 @@ func Secret(path string) (string, error) {
 	return s, nil
 }
 
-// CheckSecrets reports secrets that can't be read. The agent runs without the access point's; its module then says so.
-func (c *Config) CheckSecrets() error {
-	files := []string{c.TokenFile}
+// CheckFiles reports what is wrong with the server's address and the files the configuration names.
+func (c *Config) CheckFiles() error {
+	_, err := Secret(c.TokenFile)
 	if c.Devices != nil && c.Devices.AP != nil {
-		files = append(files, c.Devices.AP.PasswordFile)
+		_, err2 := Secret(c.Devices.AP.PasswordFile)
+		err = errors.Join(err, err2)
 	}
-	var errs error
-	for _, f := range files {
-		_, err := Secret(f)
-		errs = errors.Join(errs, err)
-	}
-	return errs
+	return errors.Join(err, agent.Server{URL: c.Server, CAFile: c.CAFile}.Check())
 }
 
-// FromHelper gets the reservations from the router helper.
-func FromHelper(ask func(router.Request) (router.Reply, error)) func(context.Context) (map[string]string, error) {
-	return func(context.Context) (map[string]string, error) {
-		r, err := ask(router.Request{Op: router.OpReserved})
-		return r.Reserved, err
+// Helper is the root helper that the configuration asks for.
+func (c *Config) Helper(h *house.Host) (*router.Helper, error) {
+	if c.Links == nil || c.Links.Helper == "" || c.Devices == nil {
+		return nil, errors.New("the helper needs links.helper and devices.lan in the configuration")
 	}
+	return &router.Helper{
+		Host: h, Links: c.Links.Links, LAN: netip.MustParsePrefix(c.Devices.LAN), File: "/var/run/warden-routes.json",
+		Reserved: func(ctx context.Context) (map[string]string, error) { return Reservations(ctx, h) },
+	}, nil
 }
 
 // Build adds the configured modules to a.
@@ -187,7 +186,11 @@ func (c *Config) Build(a *agent.Agent, h *house.Host) error {
 		m := &Devices{Host: h, Emit: a.Emit, LAN: netip.MustParsePrefix(c.Devices.LAN)}
 		m.Reserved = func(ctx context.Context) (map[string]string, error) { return Reservations(ctx, h) }
 		if c.Links != nil && c.Links.Helper != "" {
-			m.Reserved = FromHelper(router.Client(c.Links.Helper))
+			ask := router.Client(c.Links.Helper)
+			m.Reserved = func(context.Context) (map[string]string, error) {
+				r, err := ask(router.Request{Op: router.OpReserved})
+				return r.Reserved, err
+			}
 		}
 		if ap := c.Devices.AP; ap != nil {
 			m.AP = &AccessPoint{URL: ap.URL, User: ap.User, PasswordFile: ap.PasswordFile}

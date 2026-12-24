@@ -129,10 +129,12 @@ func DecodeState(module string, data json.RawMessage) (any, error) {
 		return nil, err
 	}
 	if l, ok := v.(*Links); ok {
+		seen := map[string]bool{}
 		for _, k := range l.Links {
-			if !ValidName(k.Name) {
+			if !ValidName(k.Name) || seen[k.Name] {
 				return nil, fmt.Errorf("bad link name %q", Clean(k.Name, 40))
 			}
+			seen[k.Name] = true
 		}
 	}
 	if err := Tidy(v); err != nil {
@@ -165,6 +167,9 @@ func tidy(v reflect.Value) error {
 	case reflect.Slice:
 		if v.Len() > mostItems {
 			return fmt.Errorf("more than %d entries", mostItems)
+		}
+		if v.IsNil() {
+			v.Set(reflect.MakeSlice(v.Type(), 0, 0)) // so that it is [] in JSON, not null
 		}
 		for i := range v.Len() {
 			if err := tidy(v.Index(i)); err != nil {

@@ -1,0 +1,93 @@
+import { beforeEach, expect, test, vi } from 'vitest';
+import { Home } from './home.svelte';
+import type { Hello, Said } from './types';
+
+let streams: FakeStream[] = [];
+class FakeStream extends EventTarget {
+  static CLOSED = 2;
+  readyState = 1;
+  onerror?: () => void;
+  constructor() { super(); streams.push(this); }
+  close() { this.readyState = 2; }
+  say<K extends keyof Said>(kind: K, data: Said[K]) { this.dispatchEvent(new MessageEvent(kind, { data: JSON.stringify(data) })); }
+}
+
+const answer = vi.fn<(url: string, init: RequestInit) => Response>();
+const hello = (more: Partial<Hello> = {}): Hello => ({
+  user: { name: 'ann', role: 'admin' }, version: '1', now: Date.now() + 60_000, zone: 'UTC', offset: 0,
+  agents: [{ name: 'router', online: true, seen: 1, commands: [], modules: { ups: { data: { status: 'mains' }, at: 1 } } }],
+  events: [{ id: 1, agent: 'router', at: 5, kind: 'x', data: {} }], commands: [], jobs: [], alerts: [], ...more,
+});
+
+let home: Home;
+beforeEach(() => {
+  vi.useFakeTimers({ now: 1e12 });
+  streams = [];
+  vi.stubGlobal('EventSource', FakeStream);
+  vi.stubGlobal('document', { hidden: false });
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => answer(url, init));
+  const kept = new Map<string, string>();
+  vi.stubGlobal('localStorage', { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => kept.set(k, v) });
+  home = new Home();
+  home.start();
+  streams[0]!.say('hello', hello());
+});
+
+test('takes what the server says', () => {
+  const s = streams[0]!;
+  expect([home.live, home.admin, home.now - Date.now()]).toEqual([true, true, 60_000]);
+  s.say('module', { agent: 'router', name: 'ups', module: { data: { status: 'low' } as never, at: 2 } });
+  expect(home.agents[0]?.modules.ups?.data?.status).toBe('low');
+  s.say('event', { id: 2, agent: 'router', at: 9, kind: 'y', data: {} });
+  s.say('event', { id: 2, agent: 'router', at: 9, kind: 'y', data: {} }); // the same again is still one
+  expect(home.events.map(e => e.id)).toEqual([2, 1]);
+  s.say('removed', 'router');
+  expect(home.agents).toEqual([]);
+});
+
+test('notices a connection that died without a word', () => {
+  for (let i = 0; i < 20; i++) { vi.advanceTimersByTime(15_000); streams[0]!.say('beat', null); }
+  expect([home.live, streams.length]).toEqual([true, 1]);
+  vi.advanceTimersByTime(50_000);
+  expect([home.live, streams.length, streams[0]!.readyState]).toEqual([false, 2, 2]);
+  streams[1]!.say('hello', hello());
+  expect(home.live).toBe(true);
+});
+
+test('stops when the session has ended', async () => {
+  answer.mockReturnValue(Response.json({ error: 'log in first' }, { status: 401 }));
+  streams[0]!.readyState = 2;
+  streams[0]!.onerror!();
+  home.call('GET', 'api/series').catch(() => {}); // charts ask at the same time
+  await vi.waitFor(() => expect(home.loggedOut).toBe(true));
+  await vi.advanceTimersByTimeAsync(10);
+  expect(home.why).toContain('ended');
+  vi.advanceTimersByTime(120_000);
+  expect(streams).toHaveLength(1);
+});
+
+test('asks once, and says what came of it', async () => {
+  let done!: (r: Response) => void;
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(r => { done = r; })));
+  const first = home.command('router', 'wake', { machine: 'pc' });
+  home.command('router', 'wake', { machine: 'pc' });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(home.waits('router', 'wake', 'pc')).toBe(true);
+  done(Response.json({ status: 'failed', output: 'no such machine' }));
+  await first;
+  expect(home.waits('router', 'wake', 'pc')).toBe(false);
+  expect(home.toast).toMatchObject({ text: 'Wake pc: no such machine', bad: true });
+});
+
+test('undoing a move restores what was there, with the time it had left', async () => {
+  const asked: unknown[] = [];
+  answer.mockImplementation((_, init) => { asked.push(JSON.parse(`${init.body}`)); return Response.json({ status: 'ok' }); });
+  const tv = { ip: '192.0.2.5', via: 'two', why: 'chosen', chosen: 'two', until: home.now + 30 * 60_000 };
+  await home.move('router', tv, 'one', 60);
+  home.toast!.undo!();
+  await vi.waitFor(() => expect(asked).toEqual([
+    { name: 'route', args: { device: '192.0.2.5', link: 'one' }, minutes: 60 },
+    { name: 'route', args: { device: '192.0.2.5', link: 'two' }, minutes: 30 },
+  ]));
+  expect(new Home().recent).toEqual([{ agent: 'router', ip: '192.0.2.5', link: 'one', minutes: 60 }]);
+});

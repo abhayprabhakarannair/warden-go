@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"net/netip"
 	"os"
 	"os/signal"
 	"os/user"
@@ -19,7 +18,6 @@ import (
 	"github.com/abhayprabhakarannair/warden-go/internal/agent"
 	"github.com/abhayprabhakarannair/warden-go/internal/house"
 	"github.com/abhayprabhakarannair/warden-go/internal/modules"
-	"github.com/abhayprabhakarannair/warden-go/internal/router"
 )
 
 var version = "dev"
@@ -28,7 +26,7 @@ const usage = `usage: warden [-config file] [command]
 
   (none)    run the agent
   helper    run the router helper, as root (see docs/openwrt.md)
-  check     check the configuration and its secrets, and exit
+  check     check the configuration and the files it names, and exit
   version   print the version`
 
 func main() {
@@ -47,7 +45,7 @@ func main() {
 	case "check":
 		var c *modules.Config
 		if c, err = modules.Load(*path); err == nil {
-			err = c.CheckSecrets()
+			err = c.CheckFiles()
 		}
 		if err == nil {
 			fmt.Println("ok")
@@ -95,13 +93,9 @@ func helper(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	if c.Links == nil || c.Links.Helper == "" || c.Devices == nil {
-		return errors.New("the helper needs links.helper and devices.lan in the configuration")
-	}
-	host := house.Real()
-	h := &router.Helper{
-		Host: host, Links: c.Links.Links, LAN: netip.MustParsePrefix(c.Devices.LAN), File: "/var/run/warden-routes.json",
-		Reserved: func(ctx context.Context) (map[string]string, error) { return modules.Reservations(ctx, host) },
+	h, err := c.Helper(house.Real())
+	if err != nil {
+		return err
 	}
 	h.Load()
 	l, err := listen(c.Links.Helper)

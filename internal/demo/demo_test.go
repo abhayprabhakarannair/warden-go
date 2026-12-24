@@ -1,6 +1,7 @@
 package demo
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -54,17 +55,17 @@ func start(t *testing.T) *everything {
 	h.Boot = time.Second
 	h.PC(agent.Server{URL: web.URL, Token: pc})
 	h.PCOn()
-	done := make(chan struct{}, 2)
-	go func() { s.Run(ctx); done <- struct{}{} }()
-	go func() {
-		h.Router(agent.Server{URL: "http://" + wan.Addr().String(), Token: router})
-		done <- struct{}{}
-	}()
-	go h.Live(100 * time.Millisecond)
+	var wg sync.WaitGroup
+	wg.Go(func() { s.Run(ctx) })
+	wg.Go(func() {
+		if err := h.Router(agent.Server{URL: "http://" + wan.Addr().String(), Token: router}); err != nil {
+			t.Error(err)
+		}
+	})
+	wg.Go(func() { h.Live(100 * time.Millisecond) })
 	t.Cleanup(func() {
 		cancel()
-		<-done
-		<-done
+		wg.Wait()
 		web.CloseClientConnections()
 		web.Close()
 		store.Close()
@@ -283,4 +284,58 @@ func TestNothingIsLostWhileCutOff(t *testing.T) {
 		e.call("GET", "/api/agents", nil, &list)
 		return len(list) == 1
 	})
+}
+
+// What a page sees: everything at first, then each change, until its login ends.
+func TestPage(t *testing.T) {
+	t.Parallel()
+	e := start(t)
+	e.until("the PC is online", func() bool { a := e.agent("desktop"); return a.Online && a.Modules["ups"].At > 0 })
+	login, err := http.Post(e.web.URL+"/api/login", "application/json", strings.NewReader(`{"name":"ann","password":"`+e.password+`"}`))
+	if err != nil || login.StatusCode != 200 {
+		t.Fatal(login, err)
+	}
+	login.Body.Close()
+	as := func(method, path string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest(method, e.web.URL+path, nil)
+		req.AddCookie(login.Cookies()[0])
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+	lines := bufio.NewScanner(as("GET", "/api/stream").Body)
+	lines.Buffer(nil, 1<<20)
+	kind := ""
+	see := func(want, containing string) { // skips to a message of that kind with that in it
+		t.Helper()
+		for lines.Scan() {
+			if k, ok := strings.CutPrefix(lines.Text(), "event: "); ok {
+				kind = k
+			} else if kind == want && strings.HasPrefix(lines.Text(), "data: ") && strings.Contains(lines.Text(), containing) {
+				return
+			}
+		}
+		t.Fatalf("the stream ended without %s %s", want, containing)
+	}
+	see("hello", `"desktop"`)
+
+	e.Battery(true)
+	see("event", `"ups_battery"`)
+	see("alerts", "runs on battery")
+
+	plan := map[string]any{"agent": "router", "name": "wake", "args": map[string]string{"machine": "desktop"}, "next": time.Now().Add(time.Second).UnixMilli()}
+	if code := e.call("POST", "/api/jobs", plan, nil); code != 200 {
+		t.Fatal(code)
+	}
+	see("jobs", `"wake"`)
+	see("command", `"by":"ann (schedule)"`)
+	see("command", `"status":"ok"`)
+
+	as("POST", "/api/logout")
+	for lines.Scan() { // it ends, or the test times out
+	}
 }

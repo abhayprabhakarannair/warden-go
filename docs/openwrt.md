@@ -2,7 +2,7 @@
 
 Written for the TP-Link ER605 v2 (OpenWrt 25.12, mipsle); any router with mwan3 is alike. **Not yet run on a device**: see the end.
 
-1. In the page, under Access, add an agent called `router`.
+1. In the page, under More, add an agent called `router`.
 2. Put these into the image's `files/`:
 
    | File | From |
@@ -10,7 +10,10 @@ Written for the TP-Link ER605 v2 (OpenWrt 25.12, mipsle); any router with mwan3 
    | `/usr/bin/warden` (0755) | `dist/warden-linux-mipsle` |
    | `/etc/init.d/warden` (0755), `/etc/uci-defaults/60-warden`, `/etc/sysctl.d/60-warden.conf` | `deploy/openwrt/files/` |
    | `/etc/warden/warden.json` | `deploy/openwrt/warden.json`, with your own values |
-   | `/etc/warden/token` | the token |
+   | `/etc/warden/token` (0600) | the token |
+   | `/etc/warden/ap-password` (0600) | only with `access_point` |
+
+   Set the modes before building the image: it keeps them in `/rom`, where a later `chmod` doesn't reach. Secrets that come from elsewhere, such as an encrypted archive unpacked at first boot, must be there before `60-warden` runs, or run it again after.
 
    On a running router, copy them, then run `sh /etc/uci-defaults/60-warden; sysctl -p /etc/sysctl.d/60-warden.conf; /etc/init.d/warden start`.
 3. Packages: `ca-bundle`, `mwan3`, and `conntrack`, without which a moved device's open connections stall until they time out.
@@ -20,18 +23,29 @@ Written for the TP-Link ER605 v2 (OpenWrt 25.12, mipsle); any router with mwan3 
 
 A section that is there is on; leave out what you don't have. A misspelt key is refused.
 
-- `links`: in failover order. `table` is the link's position among the interfaces in `/etc/config/mwan3`, because mwan3 numbers its routing tables that way. `prefer` only tells the page which devices mwan3 itself sends over another link first.
+- `links`: in failover order. `interface` is the name in `/etc/config/mwan3`, `device` the one in `/sys/class/net` whose bytes are counted. `prefer` only tells the page which devices mwan3 itself sends over another link first.
 - `links.helper`: the socket of the root helper. Without it devices can't be moved to another link, and `devices` can't read the reservations.
-- Latency needs `option check_quality '1'` on mwan3's interfaces; loss works without.
-- `devices.access_point`: an OpenWrt access point that tells who is on Wi-Fi. It needs an rpcd login that may do no more than this, in `/usr/share/rpcd/acl.d/warden.json` there:
+- Latency needs `option check_quality '1'` on mwan3's interfaces; loss works without. Both are over the last minute, so give the interfaces an `interval` of 2 seconds or less for them to mean much.
+- `devices.access_point`: an OpenWrt access point that tells who is on Wi-Fi. It needs the packages `rpcd`, `uhttpd` and `uhttpd-mod-ubus`, and a login that may do no more than this, in `/usr/share/rpcd/acl.d/warden.json`:
 
       { "warden": { "read": { "ubus": { "hostapd.*": ["get_clients"] } } } }
 
+  and in `/etc/config/rpcd`, with the hash that `uhttpd -m <password>` prints:
+
+      config login
+              option username 'warden'
+              option password '$1$…'
+              list read 'warden'
+
   This goes over the LAN unencrypted, so use a password that opens nothing else.
+
+- If the control plane's name resolves to a private address, dnsmasq's rebind protection drops the answer: add the name to `list rebind_domain` in `/etc/config/dhcp`.
+
+To take it off again: `/etc/init.d/warden stop; /etc/init.d/warden disable`, then remove the files above. Stopping the helper removes its rules.
 
 ## Check on the device
 
-Tests run against a made-up router, and the helper against a Linux kernel's real rules. These need the real one:
+The tests run against a made-up router, and the helper's commands were tried by hand on a Linux kernel. These need the real one:
 
 - `ip rule show` has `1500: from <address> lookup <table>` after moving a device, and that device's public address changes.
 - `ps w` shows the agent as `warden` and only the helper as `root`.

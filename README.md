@@ -2,10 +2,11 @@
 
 Watches a home and does things in it: internet links, devices, the PC, the UPS. An **agent** runs on each machine and a **control plane** shows them all on one page, remembers what happened, tells you when something is wrong and passes on commands.
 
-![The network page](docs/network.png)
+![The page: what is fine, what is not, and what happened lately](docs/page.png)
 
 Try it on your computer, with a made-up home and nothing to set up:
 
+    npm --prefix web ci && npm --prefix web run build
     go run ./cmd/warden-demo
 
 ## What it does
@@ -13,7 +14,7 @@ Try it on your computer, with a made-up home and nothing to set up:
 - **Links**: which of mwan3's internet links is up, in use, slow or losing packets; traffic now, per day and against a monthly cap, with where it is heading.
 - **Routing**: put one device on one link, for good or for an hour. If that link goes down or bad, the device moves off it and comes back by itself.
 - **Machines**: load, memory, disks, temperatures and UPS; sleep, restart, shut down and Wake-on-LAN, now or on a schedule.
-- **Alerts**: sent once when something has been wrong for a while and once when it is over, through [ntfy](https://ntfy.sh) or a webhook. A PC that was turned off is not an alert.
+- **Alerts**: sent when something has been wrong for a while, when it gets worse and when it is over, through [ntfy](https://ntfy.sh) or a webhook. A PC that was turned off is not an alert.
 - **A record**: every event, and every command with who gave it and what came of it.
 
 There is a [JSON API](docs/api.md) for scripts and `/metrics` for Prometheus.
@@ -34,16 +35,16 @@ Agents dial out over one WebSocket, so nothing listens on the router or the PC. 
 
 ## Work on it
 
-`./check.sh` runs every check. Go and Node are all it needs; the page has no build step and no dependencies.
+`./check.sh` runs every check. It needs Go, Node 26, a C compiler (for Go's race detector) and a Chromium for the browser tests: `npx --prefix web playwright install chromium` gets one. `./build.sh` puts the binaries in `dist/`; Vite builds the page and Go puts it into `wardend`.
 
 | | |
 | --- | --- |
 | `cmd/` | `warden` (agent and router helper), `wardend` (control plane), `warden-demo` |
 | `internal/wire` | what agents and control plane say to each other |
 | `internal/agent` | polling, the connection, keeping events until they are stored |
-| `internal/modules` | everything an agent can watch and do; one file each |
+| `internal/modules` | everything an agent can watch and do |
 | `internal/router` | the root helper |
 | `internal/server` | the control plane |
 | `internal/demo` | the made-up home, also the end-to-end tests |
-| `web/` | the page |
+| `web/` | the page: Svelte 5, Vite, TypeScript; `e2e/` drives it in a browser |
 | `deploy/` | service files and example configurations |

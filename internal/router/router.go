@@ -224,7 +224,7 @@ func (h *Helper) view() map[string]wire.Route {
 	return out
 }
 
-// Reconcile makes the kernel's rules match the choices.
+// Reconcile makes the kernel's rules match the choices. Run does it all the time.
 func (h *Helper) Reconcile(ctx context.Context) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()

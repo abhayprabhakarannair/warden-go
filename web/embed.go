@@ -1,9 +1,21 @@
-// Package web is the control plane's page. It has no build step and no dependencies.
+// Package web is the control plane's page: a Svelte app that `npm run build` compiles into dist.
 package web
 
-import "embed"
+import (
+	"embed"
+	"io/fs"
+)
 
-// Files are served as they are.
+// The placeholder is always there, so that Go builds without the page, too.
 //
-//go:embed index.html style.css favicon.svg icon.png manifest.json app.js chart.js dom.js logic.js
-var Files embed.FS
+//go:embed all:dist
+var dist embed.FS
+
+// Page is what was built, or nil if nothing was.
+func Page() fs.FS {
+	if _, err := dist.Open("dist/index.html"); err != nil {
+		return nil
+	}
+	page, _ := fs.Sub(dist, "dist")
+	return page
+}

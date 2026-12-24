@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -28,10 +27,11 @@ type Server struct {
 	CAFile string // instead of the system's certificates
 }
 
-const (
-	pingEvery = 15 * time.Second
-	pingWait  = 10 * time.Second
-)
+// Check reports whether the address and the certificates can be used.
+func (s Server) Check() error {
+	_, _, err := s.dialer()
+	return err
+}
 
 func (s Server) dialer() (string, *websocket.DialOptions, error) {
 	u, err := url.Parse(strings.TrimRight(s.URL, "/"))
@@ -140,30 +140,17 @@ func (a *Agent) session1(ctx context.Context, target string, opts *websocket.Dia
 	// Not derived from ctx: on shutdown the goodbye still has to go out.
 	conn, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
-	write := func(m wire.Message) error {
-		b, err := json.Marshal(m)
-		if err != nil {
-			return err
-		}
-		w, done := context.WithTimeout(conn, pingWait)
-		defer done()
-		return c.Write(w, websocket.MessageText, b)
-	}
+	write := func(m wire.Message) error { return wire.Send(conn, c, m) }
 	if err := write(a.hello()); err != nil {
 		return err
 	}
 	log.Printf("connected to %s", target)
 
 	fail := make(chan error, 2)
-	go func() { // read
+	go func() {
 		for {
-			_, b, err := c.Read(conn)
+			m, err := wire.Read(conn, c)
 			if err != nil {
-				fail <- err
-				return
-			}
-			var m wire.Message
-			if err := json.Unmarshal(b, &m); err != nil {
 				fail <- err
 				return
 			}
@@ -175,22 +162,7 @@ func (a *Agent) session1(ctx context.Context, target string, opts *websocket.Dia
 			}
 		}
 	}()
-	go func() { // notice a dead path: after a failover, nothing else would for many minutes
-		for {
-			select {
-			case <-conn.Done():
-				return
-			case <-time.After(pingEvery):
-			}
-			p, done := context.WithTimeout(conn, pingWait)
-			err := c.Ping(p)
-			done()
-			if err != nil {
-				fail <- fmt.Errorf("no answer to a ping: %w", err)
-				return
-			}
-		}
-	}()
+	go func() { fail <- wire.Watch(conn, c) }()
 
 	sent := map[string]string{} // module -> last state sent on this connection
 	var sentSeq uint64

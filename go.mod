@@ -2,6 +2,9 @@ module github.com/abhayprabhakarannair/warden-go
 
 go 1.27.5
 
+// Some npm packages bring Go files.
+ignore ./web/node_modules
+
 require (
 	github.com/coder/websocket v1.8.17
 	golang.org/x/net v0.65.0

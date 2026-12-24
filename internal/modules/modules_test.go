@@ -289,16 +289,21 @@ func TestLinkQualityWithoutLatency(t *testing.T) {
 func TestConfig(t *testing.T) {
 	links := func(l string) string { return `{"links":{"links":[` + l + `]}}` }
 	for name, c := range map[string]struct{ text, err string }{
-		"good":          {links(`{"name":"one","interface":"wan1","device":"eth1"},{"name":"two","interface":"wan2","device":"eth2"}`), ""},
-		"misspelt":      {`{"link":{}}`, "unknown field"},
-		"path":          {links(`{"name":"one","interface":"../../etc","device":"eth1"}`), "bad interface"},
-		"twice":         {links(`{"name":"one","interface":"a","device":"b"},{"name":"one","interface":"c","device":"d"}`), "used twice"},
-		"auto":          {links(`{"name":"auto","interface":"a","device":"b"}`), "used twice"},
-		"day":           {links(`{"name":"one","interface":"a","device":"b","cycle_day":31}`), "cycle_day"},
-		"prefer":        {`{"links":{"links":[{"name":"one","interface":"a","device":"b"}],"prefer":{"192.0.2.1":"two"}}}`, "prefer"},
-		"lan":           {`{"devices":{"lan":"192.0.2.1"}}`, "lan"},
-		"mac":           {`{"wake":{"broadcast":"192.0.2.255","machines":[{"name":"pc","mac":"nope","ip":"192.0.2.1"}]}}`, "MAC"},
-		"ups injection": {`{"ups":{"name":"a\nSET","addr":"localhost:3493"}}`, "ups"},
+		"good":            {links(`{"name":"one","interface":"wan1","device":"eth1"},{"name":"two","interface":"wan2","device":"eth2"}`), ""},
+		"misspelt":        {`{"link":{}}`, "unknown field"},
+		"path":            {links(`{"name":"one","interface":"../../etc","device":"eth1"}`), "bad interface"},
+		"twice":           {links(`{"name":"one","interface":"a","device":"b"},{"name":"one","interface":"c","device":"d"}`), "used twice"},
+		"auto":            {links(`{"name":"auto","interface":"a","device":"b"}`), "used twice"},
+		"day":             {links(`{"name":"one","interface":"a","device":"b","cycle_day":31}`), "cycle_day"},
+		"prefer":          {`{"links":{"links":[{"name":"one","interface":"a","device":"b"}],"prefer":{"192.0.2.1":"two"}}}`, "prefer"},
+		"lan":             {`{"devices":{"lan":"192.0.2.1"}}`, "lan"},
+		"mac":             {`{"wake":{"broadcast":"192.0.2.255","machines":[{"name":"pc","mac":"nope","ip":"192.0.2.1"}]}}`, "MAC"},
+		"broadcast":       {`{"wake":{"broadcast":"home","machines":[{"name":"pc","mac":"02:00:00:00:00:01","ip":"192.0.2.1"}]}}`, "broadcast"},
+		"wake twice":      {`{"wake":{"broadcast":"192.0.2.255","machines":[{"name":"pc","mac":"02:00:00:00:00:01","ip":"192.0.2.1"},{"name":"pc","mac":"02:00:00:00:00:02","ip":"192.0.2.2"}]}}`, "used twice"},
+		"nothing to wake": {`{"wake":{"broadcast":"192.0.2.255"}}`, "no machines"},
+		"negative cap":    {links(`{"name":"one","interface":"a","device":"b","cap_gb":-1}`), "cap_gb"},
+		"no links":        {links(""), "no links"},
+		"ups injection":   {`{"ups":{"name":"a\nSET","addr":"localhost:3493"}}`, "ups"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "c.json")

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -77,7 +78,11 @@ func run(args []string) error {
 		flag.Usage()
 		os.Exit(2)
 	}
-	store, err := server.Open(env("WARDEND_DB", "wardend.db"))
+	path := env("WARDEND_DB", "wardend.db")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		log.Print("starting a new database: ", path) // a mistyped path would look like a wardend that forgot everything
+	}
+	store, err := server.Open(path)
 	if err != nil {
 		return err
 	}
@@ -124,16 +129,12 @@ func run(args []string) error {
 }
 
 func serve(store *server.Store) error {
-	conf := server.Config{Version: version, Ntfy: os.Getenv("WARDEND_NTFY")}
-	for key, into := range map[string]*string{"WARDEND_NTFY_TOKEN_FILE": &conf.NtfyTok, "WARDEND_WEBHOOK_FILE": &conf.Webhook} {
-		if path := os.Getenv(key); path != "" {
-			b, err := os.ReadFile(path)
-			if err != nil {
-				return fmt.Errorf("%s: %w", key, err)
-			}
-			*into = string(trim(b))
-		}
+	token, err1 := fromFile("WARDEND_NTFY_TOKEN_FILE")
+	hook, err2 := fromFile("WARDEND_WEBHOOK_FILE")
+	if err := errors.Join(err1, err2); err != nil {
+		return err
 	}
+	conf := server.Config{Version: version, Ntfy: os.Getenv("WARDEND_NTFY"), NtfyTok: token, Webhook: hook}
 	if conf.Ntfy != "" && !server.ValidURL(conf.Ntfy) || conf.Webhook != "" && !server.ValidURL(conf.Webhook) {
 		return errors.New("WARDEND_NTFY and the webhook must be http(s) addresses")
 	}
@@ -162,7 +163,7 @@ func serve(store *server.Store) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	h := &http.Server{Handler: s.Handler(web.Files), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 32 << 10}
+	h := &http.Server{Handler: s.Handler(web.Page()), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 32 << 10}
 	h.BaseContext = func(net.Listener) context.Context { return ctx } // ends open streams on shutdown
 	var wg sync.WaitGroup
 	wg.Go(func() { s.Run(ctx) })
@@ -182,11 +183,13 @@ func serve(store *server.Store) error {
 	return err
 }
 
-func trim(b []byte) []byte {
-	for len(b) > 0 && b[len(b)-1] <= ' ' {
-		b = b[:len(b)-1]
+func fromFile(key string) (string, error) {
+	path := os.Getenv(key)
+	if path == "" {
+		return "", nil
 	}
-	return b
+	b, err := os.ReadFile(path)
+	return strings.TrimSpace(string(b)), err
 }
 
 // keypair rereads the certificate after it is renewed.

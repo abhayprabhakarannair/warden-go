@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,7 +22,6 @@ import (
 	"github.com/abhayprabhakarannair/warden-go/internal/agent"
 	"github.com/abhayprabhakarannair/warden-go/internal/house"
 	"github.com/abhayprabhakarannair/warden-go/internal/modules"
-	"github.com/abhayprabhakarannair/warden-go/internal/router"
 )
 
 // Link is one simulated internet link.
@@ -240,40 +238,54 @@ func (h *Home) host(root string) *house.Host {
 	}
 }
 
+// load builds a module configuration the way warden does. $DIR in it is the home's directory.
+func (h *Home) load(name, text string) (*modules.Config, error) {
+	if err := h.write(name, strings.ReplaceAll(text, "$DIR", h.Dir)); err != nil {
+		return nil, err
+	}
+	return modules.Load(filepath.Join(h.Dir, name))
+}
+
 // Router runs the router's helper and agent until ctx ends.
 func (h *Home) Router(s agent.Server) error {
-	socket := filepath.Join(h.Dir, "h.sock")
-	links := []router.Link{
-		{Name: "fiber", Interface: "wan_fiber", Device: "eth_fiber"},
-		{Name: "cable", Interface: "wan_cable", Device: "eth_cable"},
-		{Name: "lte", Interface: "wan_lte", Device: "eth_lte", CapGB: 300, CycleDay: 21},
+	c, err := h.load("/router.json", `{
+		"system": {"disks": ["/overlay"]},
+		"links": {
+			"links": [
+				{"name": "fiber", "interface": "wan_fiber", "device": "eth_fiber"},
+				{"name": "cable", "interface": "wan_cable", "device": "eth_cable"},
+				{"name": "lte", "interface": "wan_lte", "device": "eth_lte", "cap_gb": 300, "cycle_day": 21}
+			],
+			"prefer": {"192.0.2.12": "lte"},
+			"helper": "$DIR/h.sock"
+		},
+		"devices": {"lan": "192.0.2.0/24", "access_point": {"url": "`+h.ap+`", "user": "warden", "password_file": "$DIR/ap-password"}},
+		"wake": {"broadcast": "192.0.2.255", "machines": [{"name": "desktop", "mac": "02:00:00:00:00:10", "ip": "192.0.2.10"}]},
+		"adblock": {}
+	}`)
+	if err != nil {
+		return err
 	}
-	lan := netip.MustParsePrefix("192.0.2.0/24")
 	host := h.host("")
-	help := &router.Helper{Host: host, Links: links, LAN: lan, File: "/tmp/warden-routes.json",
-		Reserved: func(ctx context.Context) (map[string]string, error) { return modules.Reservations(ctx, host) }}
+	help, err := c.Helper(host)
+	if err != nil {
+		return err
+	}
 	help.Load()
-	l, err := net.Listen("unix", socket)
+	l, err := net.Listen("unix", c.Links.Helper)
 	if err != nil {
 		return err
 	}
 	context.AfterFunc(h.ctx, func() { l.Close() })
-	go help.Serve(h.ctx, l)
-	go help.Run(h.ctx)
-
 	a := agent.New("demo", host)
-	for _, m := range []agent.Module{
-		&modules.System{Host: host, Disks: []string{"/overlay"}},
-		&modules.Links{Host: host, Emit: a.Emit, Links: links, Prefer: map[string]string{"192.0.2.12": "lte"}, Helper: router.Client(socket)},
-		&modules.Devices{Host: host, Emit: a.Emit, LAN: lan, Reserved: modules.FromHelper(router.Client(socket)), AP: &modules.AccessPoint{URL: h.ap, User: "warden", PasswordFile: filepath.Join(h.Dir, "ap-password")}},
-		&modules.Wake{Host: host, Emit: a.Emit, Broadcast: "192.0.2.255", Machines: []modules.Machine{{Name: "desktop", MAC: "02:00:00:00:00:10", IP: "192.0.2.10"}}},
-		&modules.Adblock{Host: host},
-	} {
-		if err := a.Add(m); err != nil {
-			return err
-		}
+	if err := c.Build(a, host); err != nil {
+		return err
 	}
-	go a.Run(h.ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait() // the helper still writes on its way out
+	wg.Go(func() { help.Serve(h.ctx, l) })
+	wg.Go(func() { help.Run(h.ctx) })
+	wg.Go(func() { a.Run(h.ctx) })
 	return a.Connect(h.ctx, s)
 }
 
@@ -291,15 +303,12 @@ func (h *Home) PCOn() {
 	h.pcOn, h.pcStop = true, cancel
 	host := h.host("pc")
 	a := agent.New("demo", host)
-	for _, m := range []agent.Module{
-		&modules.System{Host: host, Disks: []string{"/"}},
-		&modules.Sensors{Host: host},
-		&modules.UPS{Emit: a.Emit, UPS: "ups", Addr: h.ups},
-		&modules.Power{Host: host, Emit: a.Emit, Leave: a.Leave},
-	} {
-		if err := a.Add(m); err != nil {
-			panic(err)
-		}
+	c, err := h.load("/pc.json", `{"system": {"disks": ["/"]}, "sensors": {}, "power": {}, "ups": {"name": "ups", "addr": "`+h.ups+`"}}`)
+	if err != nil {
+		panic(err)
+	}
+	if err := c.Build(a, host); err != nil {
+		panic(err)
 	}
 	go a.Run(ctx)
 	go a.Connect(ctx, h.server)
