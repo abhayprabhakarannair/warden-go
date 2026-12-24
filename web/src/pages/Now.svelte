@@ -8,7 +8,7 @@
   import MachineRow from '../lib/MachineRow.svelte';
 
   const quiet = ['device_joined', 'device_left'];
-  const top = $derived(headline(home.live, home.agents, home.alerts));
+  const top = $derived(home.checking ? { tone: 'off', text: 'Checking…' } as const : headline(home.live, home.agents, home.alerts));
   const routers = $derived(home.agents.filter(a => data(a, 'links')));
   const boxes = $derived(machines(home.agents));
   const lately = $derived(home.events.filter(e => !quiet.includes(e.kind)).slice(0, 5));

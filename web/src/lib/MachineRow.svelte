@@ -25,8 +25,12 @@
   const sleep = $derived(can('suspend')), wakable = $derived(may && !!box.waker && !['on', 'new'].includes(box.power));
   const busy = $derived(sleep ? home.waits(box.name, 'suspend') : box.power === 'waking' || home.waits(box.waker, 'wake', box.name));
   let asking = $state<PowerCommand>();
+  const ask = (name: PowerCommand) => { if (!home.waits(box.name, name)) asking = name; };
+  // An impatient tap on Waking… must not hit the Sleep it has just turned into.
+  let turned = 0;
+  $effect(() => (sleep ? undefined : () => { turned = Date.now(); }));
   function press() {
-    if (busy) return;
+    if (busy || Date.now() - turned < 1000) return;
     if (!sleep) home.command(box.waker!, 'wake', { machine: box.name });
     else if (box.waker) home.command(box.name, 'suspend');
     else asking = 'suspend';
@@ -67,8 +71,8 @@
     {/if}
     {#if can('reboot') || can('shutdown')}
       <div class="buttons">
-        {#if can('reboot')}<button aria-disabled={home.waits(box.name, 'reboot')} onclick={() => (asking = 'reboot')}>{home.waits(box.name, 'reboot') ? 'Restarting…' : 'Restart'}</button>{/if}
-        {#if can('shutdown')}<button aria-disabled={home.waits(box.name, 'shutdown')} onclick={() => (asking = 'shutdown')}>{home.waits(box.name, 'shutdown') ? 'Shutting down…' : 'Shut down'}</button>{/if}
+        {#if can('reboot')}<button aria-disabled={home.waits(box.name, 'reboot')} onclick={() => ask('reboot')}>{home.waits(box.name, 'reboot') ? 'Restarting…' : 'Restart'}</button>{/if}
+        {#if can('shutdown')}<button aria-disabled={home.waits(box.name, 'shutdown')} onclick={() => ask('shutdown')}>{home.waits(box.name, 'shutdown') ? 'Shutting down…' : 'Shut down'}</button>{/if}
       </div>
     {/if}
   </details>

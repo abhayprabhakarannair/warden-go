@@ -46,7 +46,7 @@
         <div class="items">
           {#each list as d (d.ip)}
             {#if may && d.reserved}
-              <button class="device" aria-disabled={home.waits(agent.name, 'route', d.ip)} onclick={() => (picked = d.ip)}>{@render inside(d)}<Icon name="open" /></button>
+              <button class="device" aria-disabled={home.waits(agent.name, 'route', d.ip)} onclick={() => { if (!home.waits(agent.name, 'route', d.ip)) picked = d.ip; }}>{@render inside(d)}<Icon name="open" /></button>
             {:else}
               <div class="device">{@render inside(d)}</div>
             {/if}

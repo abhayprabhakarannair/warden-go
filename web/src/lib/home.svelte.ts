@@ -47,6 +47,7 @@ export class Home {
   loggedOut = $state(false);
   why = $state(''); // why someone was logged out
   now = $state(Date.now()); // the server's clock, as of the last tick
+  checking = $state(false); // not live, but only just noticed, as when a phone is unlocked
   seen = $state(0); // when the server last said something, by its clock
   toast = $state.raw<Toast>();
   token = $state.raw<{ agent: string; token: string }>(); // shown once, whatever page is open
@@ -76,8 +77,10 @@ export class Home {
   tick = () => {
     if (document.hidden) return;
     this.now = Date.now() + this.#skew;
+    if (Date.now() - this.#tried > 3000) this.checking = false;
     const dead = this.#source?.readyState === EventSource.CLOSED || Date.now() - this.#heard > SILENCE;
     if (this.loggedOut || !dead || Date.now() - this.#tried < 5000) return;
+    this.checking = this.live;
     this.live = false;
     this.#connect();
   };
@@ -106,6 +109,7 @@ export class Home {
       [this.events, this.moreEvents] = renew(this.events, d.events, this.moreEvents, EVENTS);
       [this.commands, this.moreCommands] = renew(this.commands, d.commands, this.moreCommands, COMMANDS);
       this.live = true;
+      this.checking = false;
       this.loggedOut = false;
     });
     on('beat', () => {});
@@ -121,7 +125,7 @@ export class Home {
     on('alerts', a => { this.alerts = a; });
     source.onerror = () => {
       if (source !== this.#source) return;
-      this.live = false;
+      this.live = this.checking = false;
       // Refused, not just cut off: this finds out whether we are logged out. If not, tick tries again.
       if (source.readyState === EventSource.CLOSED) this.call('GET', 'api/usage?agent=-').catch(() => {});
     };
@@ -191,6 +195,7 @@ export class Home {
   left = (d: Placed) => (d.until ? Math.max(1, Math.round((d.until - this.now) / MIN)) : 0);
 
   move(agent: string, d: Placed, link: string, minutes = 0) {
+    if (this.waits(agent, 'route', d.ip)) return;
     const back = d.chosen, left = this.left(d);
     if (link !== 'auto') {
       this.recent = [{ agent, ip: d.ip, link, minutes }, ...this.recent.filter(m => m.ip !== d.ip || m.agent !== agent)].slice(0, 3);

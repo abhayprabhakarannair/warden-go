@@ -51,7 +51,13 @@ test('notices a connection that died without a word', () => {
   vi.advanceTimersByTime(50_000);
   expect([home.live, streams.length, streams[0]!.readyState]).toEqual([false, 2, 2]);
   streams[1]!.say('hello', hello());
-  expect(home.live).toBe(true);
+  expect([home.live, home.checking]).toEqual([true, false]);
+  // A phone that slept: no alarm until it is clear that nobody answers.
+  vi.setSystemTime(Date.now() + 60_000);
+  home.tick();
+  expect([home.live, home.checking]).toEqual([false, true]);
+  streams[2]!.onerror!();
+  expect([home.live, home.checking]).toEqual([false, false]);
 });
 
 test('keeps the older rows someone loaded over a reconnect, unless there is a gap', () => {

@@ -45,7 +45,7 @@
       {/each}
     </div>
   </nav>
-  {#if !home.live}<p class="notice" role="status">No connection to the control plane. This is how it was <When t={home.seen} />.</p>{/if}
+  {#if !home.live}<p class="notice" role="status">{home.checking ? 'Checking.' : 'No connection to the control plane.'} This is how it was <When t={home.seen} />.</p>{/if}
   <main>
     {#key here}<svelte:boundary onerror={e => console.error(e)}>
       <here.Page />
