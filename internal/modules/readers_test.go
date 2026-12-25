@@ -191,12 +191,14 @@ func TestCheckFiles(t *testing.T) {
 	empty := filepath.Join(dir, "empty")
 	os.WriteFile(empty, nil, 0o600)
 	for _, c := range []struct{ conf, err string }{
-		{`{"server":"https://warden.example.net","token_file":"` + token + `"}`, ""},
-		{`{"server":"http://warden.example.net","token_file":"` + token + `"}`, "https"},
-		{`{"server":"","token_file":"` + token + `"}`, "not a URL"},
-		{`{"server":"https://warden.example.net","token_file":"` + empty + `"}`, "empty"},
-		{`{"server":"https://warden.example.net","token_file":"` + token + `","ca_file":"` + empty + `"}`, "no certificate"},
-		{`{"server":"https://warden.example.net","token_file":"` + token + `","devices":{"lan":"192.0.2.0/24","access_point":{"password_file":"/nope"}}}`, "/nope"},
+		{`{"sensors":{},"server":"https://warden.example.net","token_file":"` + token + `"}`, ""},
+		{`{"sensors":{},"server":"http://warden.example.net","token_file":"` + token + `"}`, "https"},
+		{`{"sensors":{},"server":"","token_file":"` + token + `"}`, "not a URL"},
+		{`{"sensors":{},"server":"https://warden.example.net","token_file":"` + empty + `"}`, "empty"},
+		{`{"sensors":{},"server":"https://warden.example.net","token_file":"` + token + `","ca_file":"` + empty + `"}`, "no certificate"},
+		{`{"sensors":{},"server":"https://warden.example.net","token_file":"` + token + `","devices":{"lan":"192.0.2.0/24","access_point":{"url":"http://192.0.2.2","password_file":"/nope"}}}`, "/nope"},
+		{`{"sensors":{},"server":"https://warden.example.net"}`, "token_file"},
+		{`{"system":{"disks":["/","/hoem"]},"server":"https://warden.example.net","token_file":"` + token + `"}`, "/hoem"},
 	} {
 		path := filepath.Join(dir, "c.json")
 		os.WriteFile(path, []byte(c.conf), 0o600)
@@ -223,9 +225,6 @@ func TestBuild(t *testing.T) {
 	}
 	if _, err := c.Helper(nil); err == nil {
 		t.Fatal("a root helper nobody configured")
-	}
-	if err := new(Config).Build(agent.New("test", newWorld(t).host), nil); err == nil {
-		t.Fatal("an agent with nothing to do")
 	}
 }
 

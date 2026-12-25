@@ -11,9 +11,11 @@
        sudo install -m 0644 deploy/linux/warden.service /etc/systemd/system/
        sudo -u warden /usr/local/bin/warden check && sudo systemctl enable --now warden
 
-3. The example has `"power": { "dry_run": true }`: commands do nothing and say so. To allow them, set it to `false` and install `deploy/linux/50-warden.rules` in `/etc/polkit-1/rules.d/`. To forbid them, take the section out; but then `wardend` can't tell the PC from a server, and alerts when it is off for long. On a machine that should always be on, `"always_on": true` takes sleep away and makes its silence an alert.
+3. The example has `"power": { "dry_run": true }`: commands do nothing and say so. To allow them, set it to `false` and install `deploy/linux/50-warden.rules` in `/etc/polkit-1/rules.d/` (it needs polkit 0.106 or newer, which Debian 12 and Ubuntu 24.04 have). To forbid them, take the section out; but then `wardend` can't tell the PC from a server, and alerts when it is off for long. On a machine that should always be on, `"always_on": true` takes sleep away and makes its silence an alert.
 
-`ups` reads a UPS from NUT's `upsd`. On an immutable distribution, put the binary where `/usr/local/bin` points and relabel it if SELinux objects (`restorecon -v /usr/local/bin/warden`).
+`system.disks` are the mount points to watch, such as `["/", "/home"]`; on an immutable distribution, where `/` is a small image that is always full, `["/var"]`. A UPS is read from NUT's `upsd`: `"ups": { "name": "ups", "addr": "127.0.0.1:3493" }`. Leave out what you don't have: a section that can't work is an alert.
+
+On an immutable distribution, put the binary where `/usr/local/bin` points and relabel it if SELinux objects (`restorecon -v /usr/local/bin/warden`).
 
 To take it off again:
 

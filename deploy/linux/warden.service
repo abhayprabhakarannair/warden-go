@@ -10,7 +10,8 @@ Restart=always
 RestartSec=5
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
+# Not "yes": that hides /home behind an empty directory, and its disk would look empty too.
+ProtectHome=read-only
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes

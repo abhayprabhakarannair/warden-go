@@ -2,12 +2,14 @@
 
 `wardend` is one file and one SQLite database. It speaks HTTPS itself, or plain HTTP to a reverse proxy.
 
+Set your time zone (`TZ`) in `deploy/wardend/wardend.container` first. The same lines install a new version:
+
     podman build -t wardend --build-arg VERSION=$(git describe --tags --always) .
     install -D -m 0644 -t ~/.config/containers/systemd deploy/wardend/wardend.container
-    systemctl --user daemon-reload && systemctl --user start wardend
+    systemctl --user daemon-reload && systemctl --user restart wardend
     loginctl enable-linger   # else it stops when you log out
 
-Give each build its own `VERSION`: an open page reloads itself when it changes.
+The first start can take a minute and a half, while Podman waits for the network to be declared up. Give each build its own `VERSION`: an open page reloads itself when it changes.
 
 Without a container, `./build.sh` puts `wardend-linux-*` in `dist/`; run it with a unit of your own.
 
@@ -17,9 +19,9 @@ Make yourself a login. The password is printed once:
 
 Everything else is in `wardend -h`: users, agents, backup, and the environment variables that configure it.
 
-**TLS.** Agents refuse plain HTTP to another machine, and the login cookie needs HTTPS. Either put `wardend` behind a proxy that has a certificate, or set `WARDEND_TLS_CERT` and `WARDEND_TLS_KEY`; it notices when they are renewed. A proxy must pass WebSockets on `/agent` and not buffer `/api/stream`. In Caddy, `reverse_proxy 127.0.0.1:8080` does both.
+**TLS.** Agents refuse plain HTTP to another machine, and the login cookie needs HTTPS. Either put `wardend` behind a proxy that has a certificate, or set `WARDEND_TLS_CERT` and `WARDEND_TLS_KEY`; it notices when they are renewed. A proxy must pass WebSockets on `/agent` and not buffer `/api/stream`. In Caddy, `reverse_proxy 127.0.0.1:8080` does both. The container file is for such a proxy. To have the container speak HTTPS itself, publish its port on more than 127.0.0.1, take `WARDEND_BEHIND_PROXY` out, and mount the directory with certificate and key so that user 65532 can read them. If the certificate is not from a public authority, name the authority's on each agent: `"ca_file": "/etc/warden/ca.pem"`.
 
-**Time.** Set `TZ`: billing months and schedules follow it.
+**Time.** Billing months and schedules follow `TZ`, a name such as `Asia/Kolkata`. After changing it, or anything else in the container file, run the `daemon-reload` line above again.
 
 **Alerts.** `WARDEND_NTFY` is a topic's address. Anyone who knows a topic on ntfy.sh can read it, so choose a long random name. An agent can have about 20 messages sent at once and then 4 an hour, by ntfy and by webhook alike; the last few are kept for critical alerts, and the page always shows them all.
 

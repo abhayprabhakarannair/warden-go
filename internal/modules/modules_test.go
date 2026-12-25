@@ -396,6 +396,11 @@ func TestConfig(t *testing.T) {
 		"nothing to wake": {`{"wake":{"broadcast":"192.0.2.255"}}`, "no machines"},
 		"negative cap":    {links(`{"name":"one","interface":"a","device":"b","cap_gb":-1}`), "cap_gb"},
 		"no links":        {links(""), "no links"},
+		"no sections":     {`{"server":"https://warden.example.net"}`, "nothing to do"},
+		"syntax":          {"{\n\"links\": {},\n}", "line 3"},
+		"helper alone":    {`{"links":{"links":[{"name":"one","interface":"a","device":"b"}],"helper":"/x"}}`, "devices.lan"},
+		"access point":    {`{"devices":{"lan":"192.0.2.0/24","access_point":{"url":"192.0.2.2"}}}`, "http://"},
+		"ups port":        {`{"ups":{"name":"ups","addr":"localhost"}}`, "port"},
 		"ups injection":   {`{"ups":{"name":"a\nSET","addr":"localhost:3493"}}`, "ups"},
 	} {
 		t.Run(name, func(t *testing.T) {

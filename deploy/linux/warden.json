@@ -3,6 +3,5 @@
   "token_file": "/etc/warden/token",
   "system": { "disks": ["/"] },
   "sensors": {},
-  "power": { "dry_run": true },
-  "ups": { "name": "ups", "addr": "127.0.0.1:3493" }
+  "power": { "dry_run": true }
 }

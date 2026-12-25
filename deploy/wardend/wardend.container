@@ -6,6 +6,7 @@ Description=warden control plane
 Image=localhost/wardend:latest
 PublishPort=127.0.0.1:8080:8080
 Volume=wardend:/data
+# Yours: billing months and schedules follow it.
 Environment=TZ=Asia/Kolkata
 # The proxy adds TLS and only this machine reaches the published port.
 Environment=WARDEND_LISTEN=0.0.0.0:8080 WARDEND_BEHIND_PROXY=1

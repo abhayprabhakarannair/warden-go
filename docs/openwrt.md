@@ -1,6 +1,6 @@
 # An agent on an OpenWrt router
 
-Written for the TP-Link ER605 v2 (OpenWrt 25.12, mipsle); any router with mwan3 is alike. **Not yet run on a device**: see the end.
+Written for the TP-Link ER605 v2 (OpenWrt 25.12, mipsle). Any router with mwan3 is alike, but take the binary for its CPU: `mipsle`, `arm64` or `amd64`; another needs a line in `build.sh`. **Run on OpenWrt 25.12 in a container, not yet on a device**: see the end.
 
 1. In the page, under More, add an agent called `router`.
 2. Put these into the image's `files/`:
@@ -17,7 +17,15 @@ Written for the TP-Link ER605 v2 (OpenWrt 25.12, mipsle); any router with mwan3 
 
    Set the modes before building the image: it keeps them in `/rom`, where a later `chmod` doesn't reach. Secrets that come from elsewhere, such as an encrypted archive unpacked at first boot, must be there before `60-warden` runs, or run it again after.
 
-   On a running router, copy them, then run `sh /etc/uci-defaults/60-warden; sysctl -p /etc/sysctl.d/60-warden.conf; /etc/init.d/warden start`.
+   On a running router, copy them, then run `sh /etc/uci-defaults/60-warden; sysctl -p /etc/sysctl.d/60-warden.conf; /etc/init.d/warden start`. An upgrade (`sysupgrade`) removes them again unless `/etc/sysupgrade.conf` lists them:
+
+       /usr/bin/warden
+       /etc/init.d/warden
+       /etc/uci-defaults/60-warden
+       /etc/sysctl.d/60-warden.conf
+       /etc/warden/
+
+   After it, run the same line once more.
 3. Packages: `ca-bundle`, `mwan3`, and `conntrack`, without which a moved device's open connections stall until they time out.
 4. `warden check` on the router says whether the configuration is right, `logread -e warden` how it goes.
 
@@ -47,7 +55,7 @@ To take it off again: `/etc/init.d/warden stop; /etc/init.d/warden disable`, the
 
 ## Check on the device
 
-The tests run against a made-up router, and the helper's commands were tried by hand on a Linux kernel. These need the real one:
+The tests run against a made-up router. The service, the helper's rules and mwan3's files were also tried on OpenWrt 25.12 in a container. These need the real one:
 
 - `ip rule show` has `1500: from <address> lookup <table>` after moving a device, and that device's public address changes.
 - `ps w` shows the agent as `warden` and only the helper as `root`.

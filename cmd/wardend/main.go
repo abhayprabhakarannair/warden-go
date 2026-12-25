@@ -126,6 +126,11 @@ func run(args []string) error {
 }
 
 func serve(store *server.Store) error {
+	if tz := strings.TrimPrefix(os.Getenv("TZ"), ":"); tz != "" && tz[0] != '/' {
+		if _, err := time.LoadLocation(tz); err != nil { // Go would go on in UTC without a word
+			return fmt.Errorf("TZ must be a name such as Asia/Kolkata: %w", err)
+		}
+	}
 	token, err1 := fromFile("WARDEND_NTFY_TOKEN_FILE")
 	hook, err2 := fromFile("WARDEND_WEBHOOK_FILE")
 	if err := errors.Join(err1, err2); err != nil {

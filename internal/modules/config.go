@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"strings"
 
@@ -66,6 +67,9 @@ func Load(path string) (*Config, error) {
 	d.DisallowUnknownFields() // a misspelt section would silently not run
 	var c Config
 	if err := d.Decode(&c); err != nil {
+		if bad := (*json.SyntaxError)(nil); errors.As(err, &bad) {
+			return nil, fmt.Errorf("%s, line %d: %w", path, 1+bytes.Count(b[:bad.Offset], []byte("\n")), err)
+		}
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if err := c.check(); err != nil {
@@ -75,6 +79,9 @@ func Load(path string) (*Config, error) {
 }
 
 func (c *Config) check() error {
+	if c.System == nil && c.Sensors == nil && c.Power == nil && c.UPS == nil && c.Wake == nil && c.Links == nil && c.Devices == nil && c.Adblock == nil {
+		return errors.New("nothing to do: it has none of the sections system, sensors, power, ups, wake, links, devices, adblock")
+	}
 	if c.Wake != nil {
 		if !isIPv4(c.Wake.Broadcast) {
 			return fmt.Errorf("wake: broadcast %q is not an IPv4 address", c.Wake.Broadcast)
@@ -118,14 +125,24 @@ func (c *Config) check() error {
 		if !validPreference(c.Links.Prefer, c.Links.Links) {
 			return errors.New("links: prefer must map addresses to links listed here")
 		}
+		if c.Links.Helper != "" && c.Devices == nil {
+			return errors.New("links: the helper needs devices.lan")
+		}
 	}
 	if c.Devices != nil {
 		if p, err := netip.ParsePrefix(c.Devices.LAN); err != nil || !p.Addr().Is4() {
 			return fmt.Errorf("devices: lan %q is not an IPv4 network", c.Devices.LAN)
 		}
+		if ap := c.Devices.AP; ap != nil {
+			if u, err := url.Parse(ap.URL); err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
+				return fmt.Errorf("devices: access_point: url %q must start with http:// or https://", ap.URL)
+			}
+		}
 	}
-	if c.UPS != nil && (c.UPS.Name == "" || strings.ContainsAny(c.UPS.Name, " \r\n") || c.UPS.Addr == "") {
-		return errors.New("ups: name and addr are required")
+	if c.UPS != nil {
+		if _, port, err := net.SplitHostPort(c.UPS.Addr); err != nil || port == "" || c.UPS.Name == "" || strings.ContainsAny(c.UPS.Name, " \r\n") {
+			return errors.New("ups: it needs a name, and an addr with a port, such as 127.0.0.1:3493")
+		}
 	}
 	return nil
 }
@@ -137,6 +154,9 @@ func isIPv4(s string) bool {
 
 // Secret reads a one-line file.
 func Secret(path string) (string, error) {
+	if path == "" {
+		return "", errors.New("token_file or password_file is missing")
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
@@ -155,13 +175,20 @@ func (c *Config) CheckFiles() error {
 		_, err2 := Secret(c.Devices.AP.PasswordFile)
 		err = errors.Join(err, err2)
 	}
+	if c.System != nil {
+		for _, d := range c.System.Disks {
+			if _, err2 := os.Stat(d); err2 != nil {
+				err = errors.Join(err, fmt.Errorf("system: disks: %w", err2))
+			}
+		}
+	}
 	return errors.Join(err, agent.Server{URL: c.Server, CAFile: c.CAFile}.Check())
 }
 
 // Helper is the root helper that the configuration asks for.
 func (c *Config) Helper(h *house.Host) (*router.Helper, error) {
-	if c.Links == nil || c.Links.Helper == "" || c.Devices == nil {
-		return nil, errors.New("the helper needs links.helper and devices.lan in the configuration")
+	if c.Links == nil || c.Links.Helper == "" {
+		return nil, errors.New("the helper needs links.helper in the configuration")
 	}
 	return &router.Helper{
 		Host: h, Links: c.Links.Links, LAN: netip.MustParsePrefix(c.Devices.LAN), File: "/var/run/warden-routes.json",
@@ -211,9 +238,6 @@ func (c *Config) Build(a *agent.Agent, h *house.Host) error {
 	}
 	if c.Power != nil {
 		list = append(list, &Power{Host: h, Emit: a.Emit, Leave: a.Leave, DryRun: c.Power.DryRun, Awake: c.Power.AlwaysOn})
-	}
-	if len(list) == 0 {
-		return errors.New("no modules configured")
 	}
 	for _, m := range list {
 		if err := a.Add(m); err != nil {
