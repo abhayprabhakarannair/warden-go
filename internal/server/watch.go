@@ -455,6 +455,13 @@ func (s *Server) Run(ctx context.Context) {
 		if m := now.Truncate(time.Minute); m != minute {
 			try("measurements", s.closeMinute(minute))
 			minute = m
+			if h := now.Truncate(time.Hour); h != tidied { // no oftener if it fails: it is a lot of work
+				err := s.store.tidy(now)
+				try("tidying", err)
+				if err == nil {
+					tidied = h
+				}
+			}
 		}
 		s.mu.Lock()
 		s.measure()
@@ -471,13 +478,6 @@ func (s *Server) Run(ctx context.Context) {
 		if !pushing {
 			pushing = true
 			go func() { s.notify(ctx); pushed <- true }()
-		}
-		if h := now.Truncate(time.Hour); h != tidied {
-			err := s.store.tidy(now)
-			try("tidying", err)
-			if err == nil {
-				tidied = h
-			}
 		}
 	}
 }

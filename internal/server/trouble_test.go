@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -86,6 +87,35 @@ func TestADeadChannelIsTold(t *testing.T) {
 	run(15 * time.Minute)
 	if open, _ := r.store.alerts("WHERE closed = 0"); len(open) != 2 || strings.Join(ntfy, ", ") != "No internet link is online, one is down, Alerts get through by ntfy again" {
 		t.Fatalf("%+v, told %q", open, ntfy)
+	}
+}
+
+// An address that expects something else, such as another service's webhook, refuses every message.
+func TestAnAddressThatRefusesEverythingIsTold(t *testing.T) {
+	r := newRig(t, Config{})
+	refuse, tries := true, 0
+	r.targets = []*target{{column: "webhook", send: func(context.Context, Alert) error {
+		if tries++; refuse {
+			return fmt.Errorf("%w: HTTP 400", errRefused)
+		}
+		return nil
+	}}}
+	run := func(d time.Duration) {
+		for end := r.time.Add(d); r.time.Before(end); {
+			r.wait(5 * time.Second)
+			r.notify(t.Context())
+		}
+	}
+	told := func() bool { return strings.Contains(r.open(), "wardend/webhook=critical") }
+	r.put("links", `{"active":"","links":[{"name":"one","status":"offline"}]}`)
+	run(3 * time.Hour)
+	if !told() || tries > 40 {
+		t.Fatalf("after %d tries: %q", tries, r.open())
+	}
+	refuse = false
+	run(15 * time.Minute)
+	if told() {
+		t.Fatal("it works again")
 	}
 }
 

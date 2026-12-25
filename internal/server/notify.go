@@ -87,14 +87,11 @@ func (s *Server) deliver(ctx context.Context, t *target, a Alert) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
-	case errors.Is(err, errRefused):
-		log.Printf("%s: %q: %v", t.column, a.Text, err) // and on to the next
-		return nil
 	case err == nil:
 		t.failing = failure{}
 	case ctx.Err() == nil:
 		if t.failing.why != err.Error() {
-			log.Printf("notifying: %s: %v", t.column, err)
+			log.Printf("notifying: %s: %q: %v", t.column, a.Text, err)
 		}
 		t.failing = failure{why: err.Error()}
 	}
@@ -108,7 +105,6 @@ func (s *Server) notifyTrouble(ctx context.Context, t *target, now time.Time) er
 	s.mu.Unlock()
 	switch told := t.trouble.Key != ""; {
 	case broken && !told && t.allowance("", now).left >= 1:
-		t.allowance("", now).left--
 	case !broken && told:
 		a = t.trouble
 		a.Closed = now.UnixMilli()
@@ -118,7 +114,9 @@ func (s *Server) notifyTrouble(ctx context.Context, t *target, now time.Time) er
 	if err := s.deliver(ctx, t, a); err != nil {
 		return err
 	}
-	if t.trouble = a; !broken {
+	if t.trouble = a; broken {
+		t.allowance("", now).left--
+	} else {
 		t.trouble = Alert{}
 	}
 	return nil
@@ -136,7 +134,8 @@ func (s *Server) notifyOne(ctx context.Context, t *target, now time.Time) error 
 		if a.Closed > 0 {
 			told = 2
 		}
-		if a.Key == "wardend/"+t.column { // it waits there like the others, and so is a sign of life once it works again
+		probe := a.Key == "wardend/"+t.column
+		if probe { // it waits there like the others, and so is a sign of life once it works again
 			told, a.Closed, a.Text = 2, 0, "Alerts get through by "+t.column+" again"
 		}
 		state := fmt.Sprint(told, a.Severity)
@@ -154,7 +153,9 @@ func (s *Server) notifyOne(ctx context.Context, t *target, now time.Time) error 
 			} else if held {
 				a = Alert{Key: a.Agent + "/flood", Agent: a.Agent, Severity: "warning", Opened: now.UnixMilli(), Text: "Too many alerts about " + a.Agent + ": more will come late or only show on the page"}
 			}
-			if err := s.deliver(ctx, t, a); err != nil {
+			// What is refused won't be taken later either: on to the next. Unless all of them are, as by an address that
+			// expects something else: then this alert is how the page knows, and when it ends.
+			if err := s.deliver(ctx, t, a); err != nil && (probe || !errors.Is(err, errRefused)) {
 				return err
 			}
 			if a.ID == 0 {
