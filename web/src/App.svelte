@@ -35,7 +35,7 @@
 {#if home.loggedOut}
   <Login />
 {:else if !home.seen}
-  <p class="empty">Connecting…</p>
+  <p class="empty" role="status">{home.checking ? 'Connecting…' : 'The server is not answering. Trying again…'}</p>
 {:else}
   <nav>
     <a class="brand" href="#now"><img src="./favicon.svg" alt="" />Warden</a>
@@ -45,7 +45,7 @@
       {/each}
     </div>
   </nav>
-  {#if !home.live}<p class="notice" role="status">{home.checking ? 'Checking.' : 'No connection to the control plane.'} This is how it was <When t={home.seen} />.</p>{/if}
+  {#if !home.live && !home.checking}<p class="notice" role="status">No connection to the server. This is how it was <When t={home.seen} />.</p>{/if}
   <main>
     {#key here}<svelte:boundary onerror={e => console.error(e)}>
       <here.Page />

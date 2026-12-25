@@ -9,7 +9,7 @@
 
   const words: Record<Power, [Tone, string]> = {
     on: ['good', 'on'], asleep: ['off', 'asleep'], off: ['off', 'off'], restarting: ['info', 'restarting'], waking: ['info', 'waking'],
-    stopped: ['off', 'agent stopped'], new: ['off', 'never connected'], lost: ['bad', 'not answering'], unknown: ['off', 'unknown'],
+    stopped: ['off', 'not reporting'], new: ['off', 'never connected'], lost: ['bad', 'not answering'], unknown: ['off', 'unknown'],
   };
   const battery: Record<string, string> = { mains: 'on mains', battery: 'on battery', low: 'battery nearly empty' };
 
@@ -41,7 +41,7 @@
   <details>
     <summary>
       <Icon name={tone} />
-      <span class="what"><b>{box.name}</b><span class="muted">{word}{#if box.power !== 'on' && box.since > 0}{' '}<When t={box.since} />{/if}</span></span>
+      <span class="what"><b>{box.name}</b><span class="muted">{word}{#if box.power !== 'on' && box.since > 0}{' '}<When t={box.since} lasting />{/if}</span></span>
       <Icon name="open" />
     </summary>
     {#if !agent}
@@ -90,7 +90,7 @@
 
 <style>
   .machine { display: flex; flex-wrap: wrap; align-items: flex-start; }
-  details { flex: 1; min-width: 0; }
+  details { flex: 1 1 10em; min-width: 0; } /* not from 0, or .trouble fits beside it */
   .machine > button { margin: 6px 14px 6px 0; }
   .buttons { padding: 0 14px 14px 42px; }
   details > p { padding: 0 14px 14px 42px; }

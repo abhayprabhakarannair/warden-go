@@ -2,7 +2,7 @@
 
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { MIN, duration, upper } from './format';
-import { commandText, type Placed } from './logic';
+import { commandText, data, linkWord, type Placed } from './logic';
 import type { Agent, Alert, Command, Job, LogEvent, Said, User } from './types';
 
 const SILENCE = 40_000; // the server says something at least every 15 s
@@ -69,6 +69,7 @@ export class Home {
   #hush?: ReturnType<typeof setTimeout>;
 
   start() {
+    this.checking = true;
     this.#connect();
     setInterval(this.tick, 5000);
   }
@@ -100,8 +101,7 @@ export class Home {
         this.now = this.seen = Date.now() + this.#skew;
       });
     on('hello', d => {
-      if (this.#version && this.#version !== d.version) return location.reload();
-      this.#version = d.version;
+      if ((this.#version ||= d.version) !== d.version && !this.token) return location.reload(); // a token would be lost
       this.#skew = d.now - Date.now();
       this.#agents.clear();
       for (const a of d.agents) this.#agents.set(a.name, a);
@@ -138,9 +138,11 @@ export class Home {
         method, signal: AbortSignal.timeout(25_000),
         ...(body && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
       });
-    } catch (cause) { throw new NoAnswer('the control plane is not answering', { cause }); }
-    const out = await r.json().catch(() => null);
+    } catch (cause) { throw new NoAnswer('the server is not answering', { cause }); }
+    const out = await r.json().catch(() => undefined);
     if (r.status === 401 && path !== 'api/login' && !this.loggedOut) this.#leave(this.user ? 'Your session has ended. Log in again.' : '');
+    // Something in between, a proxy for one, answers in the server's place.
+    if (r.ok ? out === undefined : r.status >= 502 && r.status <= 504) throw new NoAnswer('the server is not answering');
     if (!r.ok) throw new Error(out?.error ?? `HTTP ${r.status}`);
     return out;
   }
@@ -151,6 +153,7 @@ export class Home {
 
   async login(name: string, password: string) {
     this.user = await this.call<User>('POST', 'api/login', { name, password });
+    this.checking = true;
     this.#connect();
   }
 
@@ -183,7 +186,10 @@ export class Home {
       const c = await this.call<Command>('POST', `api/agents/${agent}/commands`, { name, args, ...(minutes && { minutes }) });
       if (c.status === 'failed') this.say(`${upper(text)}: ${c.output}`, true);
       else if (c.status !== 'ok') this.say(`${upper(text)}: no answer yet. It may still happen.`, true);
-      else this.say(`${upper(text)}${minutes ? ` for ${duration(minutes * MIN)}` : ''}`, false, undo);
+      else {
+        const link = name === 'route' && data(this.agent(agent), 'links')?.links.find(l => l.name === args.link), not = link && linkWord(link);
+        this.say(`${upper(text)}${minutes ? ` for ${duration(minutes * MIN)}` : ''}${not ? `, but ${args.link} is ${not} now` : ''}`, false, undo);
+      }
     } catch (e) {
       this.say(e instanceof NoAnswer ? `${upper(text)}: no answer. It may have happened.` : `Not done: ${text}. ${upper(message(e))}.`, true);
     } finally {
@@ -199,14 +205,14 @@ export class Home {
     const back = d.chosen, left = this.left(d);
     if (link !== 'auto') {
       this.recent = [{ agent, ip: d.ip, link, minutes }, ...this.recent.filter(m => m.ip !== d.ip || m.agent !== agent)].slice(0, 3);
-      localStorage.setItem('moves', JSON.stringify(this.recent));
+      try { localStorage.setItem('moves', JSON.stringify(this.recent)); } catch { /* only a shortcut */ }
     }
     return this.command(agent, 'route', { device: d.ip, link }, link === 'auto' ? 0 : minutes, () =>
       this.command(agent, 'route', { device: d.ip, link: back }, back === 'auto' ? 0 : left));
   }
 
   async older() {
-    const get = <T>(what: string, before: number) => this.attempt<T[]>('GET', `api/${what}?limit=${EVENTS}&before=${before}`);
+    const get = <T>(what: string, before: number) => this.attempt<T[]>('GET', `api/${what}?limit=${EVENTS}&before=${before + 1}`);
     const [events, commands] = await Promise.all([
       this.moreEvents && get<LogEvent>('events', this.events.at(-1)!.at),
       this.moreCommands && get<Command>('commands', this.commands.at(-1)!.at),

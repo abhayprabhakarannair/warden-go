@@ -8,7 +8,7 @@
 </div>
 
 <style>
-  .meter { height: 6px; border-radius: 3px; background: var(--sunk); overflow: hidden; }
+  .meter { forced-color-adjust: none; height: 6px; border-radius: 3px; background: var(--sunk); overflow: hidden; }
   i { display: block; height: 100%; border-radius: 3px; background: var(--s1); }
   .warn { background: var(--warn); }
   .bad { background: var(--bad); }

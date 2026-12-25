@@ -15,7 +15,7 @@
 }
 * { box-sizing: border-box; }
 body, h1, h2, h3, p, ul, dl, dd, fieldset { margin: 0; padding: 0; }
-h1 { font-size: 22px; font-weight: 650; letter-spacing: -0.01em; }
+h1 { min-width: 0; overflow-wrap: anywhere; font-size: 22px; font-weight: 650; letter-spacing: -0.01em; }
 h2 { font-size: 16px; font-weight: 650; }
 h3 { font-size: 14px; font-weight: 600; }
 ul { list-style: none; }
@@ -31,7 +31,7 @@ section > .bar { margin-bottom: 8px; }
 .card, .items { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; min-width: 0; }
 .card { padding: 16px; }
 .items { overflow: hidden; }
-.stale .items { opacity: 0.55; }
+.stale .items { filter: grayscale(1); opacity: 0.9; }
 .muted { color: var(--muted); font-size: 13px; font-weight: 400; }
 .empty { color: var(--muted); padding: 24px 0; text-align: center; }
 .trouble { display: grid; gap: 4px; font-size: 13px; }

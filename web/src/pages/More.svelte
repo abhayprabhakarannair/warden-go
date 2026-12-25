@@ -39,7 +39,7 @@
   {:else}
     <p class="empty">Nothing is planned. Have the PC sleep at night, or a device use another link in the evening.</p>
   {/if}
-  <p class="muted note">If its machine is off at that time, a command is skipped.{#if home.otherZone}{' '}Repeating times are in {home.otherZone}, the server's time.{/if}</p>
+  <p class="muted note">If its machine is off at that time, a command is skipped. Only a timed move’s way back is tried until it works.{#if home.otherZone}{' '}Repeating times are in {home.otherZone}, the server's time.{/if}</p>
 </section>
 
 <section>
@@ -69,7 +69,7 @@
   <div class="card you">
     <p>{home.user?.name}, {home.admin ? 'admin' : 'viewer: you can look, not change anything'}</p>
     <p class="muted">People are added and removed on the server, with <code>wardend user</code>.</p>
-    <button onclick={() => home.logout().catch(() => home.say('Still logged in: the control plane is not answering.', true))}>Log out</button>
+    <button onclick={() => home.logout().catch(() => home.say('Still logged in: the server is not answering.', true))}>Log out</button>
   </div>
 </section>
 

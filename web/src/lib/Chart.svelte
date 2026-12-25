@@ -157,7 +157,7 @@
   .head { display: flex; justify-content: space-between; align-items: center; margin: -8px 0 0; min-height: 44px; }
   .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; margin-bottom: 4px; }
   .legend li { display: flex; align-items: center; gap: 6px; }
-  .key { width: 10px; height: 10px; border-radius: 3px; flex: none; background: var(--c); }
+  .key { forced-color-adjust: none; width: 10px; height: 10px; border-radius: 3px; flex: none; background: var(--c); }
   .s1 { --c: var(--s1); } .s2 { --c: var(--s2); } .s3 { --c: var(--s3); } .s4 { --c: var(--s4); }
   .s5 { --c: var(--s5); } .s6 { --c: var(--s6); } .s7 { --c: var(--s7); } .s8 { --c: var(--s8); }
   .body { position: relative; }

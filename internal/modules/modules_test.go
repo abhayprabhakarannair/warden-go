@@ -143,6 +143,7 @@ func TestLinkRates(t *testing.T) {
 
 func TestWake(t *testing.T) {
 	w := newWorld(t)
+	boot := w.now.Add(-time.Hour)
 	on := true
 	var sent []byte
 	w.host.Ping = func(context.Context, string) (bool, error) { return on, nil }
@@ -152,6 +153,7 @@ func TestWake(t *testing.T) {
 		var out any
 		for range n {
 			w.now = w.now.Add(step)
+			w.write("/proc/uptime", fmt.Sprintf("%.2f 0\n", w.now.Sub(boot).Seconds()))
 			out, _ = m.Poll(t.Context())
 		}
 		return out.(wire.Wake).Machines[0].Power
@@ -206,6 +208,14 @@ func TestWake(t *testing.T) {
 		t.Fatal(s)
 	}
 	w.expect()
+
+	// The router started in the past, and learns what time it is.
+	began := w.now
+	w.now = w.now.AddDate(0, 3, 0)
+	out, _ := m.Poll(t.Context())
+	if since := time.UnixMilli(out.(wire.Wake).Machines[0].Since); began.AddDate(0, 3, 0).Sub(since) > time.Hour {
+		t.Fatal("on since ", since)
+	}
 }
 
 func TestDevices(t *testing.T) {

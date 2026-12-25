@@ -21,6 +21,7 @@
     {#if home.why}<p role="status">{home.why}</p>{/if}
     <Field label="Name"><input name="name" autocomplete="username" autocapitalize="off" required /></Field>
     <Field label="Password"><input name="password" type="password" autocomplete="current-password" required /></Field>
+    {#if !isSecureContext}<p class="problem">Open this page with https:// instead. Over http:// the browser won’t keep you logged in.</p>{/if}
     <p class="problem" role="alert">{problem}</p>
     <button class="primary" disabled={busy}>{busy ? 'Logging in…' : 'Log in'}</button>
   </form>

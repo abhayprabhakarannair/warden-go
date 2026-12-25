@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -631,6 +632,36 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
+func TestARedirectIsNoDelivery(t *testing.T) {
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			http.Redirect(w, r, "/login", http.StatusFound)
+		}
+	}))
+	defer hook.Close()
+	if post(t.Context(), hook.URL, nil, nil) == nil {
+		t.Fatal("a login page took the alert for delivered")
+	}
+}
+
+func TestTheVersionIsCut(t *testing.T) {
+	r := newRig(t, Config{})
+	r.online("router", "", wire.Message{Version: strings.Repeat("x", 100_000)}, nil)
+	if list, _ := r.store.Events("router", 1<<60, 10); len(list) != 1 || len(list[0].Data) > 200 {
+		t.Fatalf("%d events, %.300s", len(list), list[0].Data)
+	}
+}
+
+func TestTheClockGoesBack(t *testing.T) {
+	r := newRig(t, Config{})
+	a := r.agents["router"]
+	a.Online, a.Seen = true, r.time.Add(5*time.Hour).UnixMilli()
+	r.handle(a, "s", wire.Message{Type: wire.State, Module: "system", Data: json.RawMessage(`{"load":[1]}`)}, r.time)
+	if _, ok := get[wire.System](a, "system"); !ok {
+		t.Fatal("what it says now counts as old")
+	}
+}
+
 // The user asks for "automatic", and nobody answers.
 func TestTheWayBackSurvivesSilence(t *testing.T) {
 	r := newRig(t, Config{})
@@ -645,6 +676,43 @@ func TestTheWayBackSurvivesSilence(t *testing.T) {
 	}
 	if jobs, _ := r.store.Jobs(); len(jobs) != 1 {
 		t.Fatal("nobody knows whether it went back, and nothing will try again")
+	}
+}
+
+// A phone and a PC, or one tap repeated because the network was slow.
+func TestTwoTimedRoutesAtOnce(t *testing.T) {
+	r := newRig(t, Config{})
+	c := r.connect("pi", []wire.CmdSpec{{Name: "route", Args: []wire.ArgSpec{{Name: "device"}, {Name: "link", Options: []string{"auto", "two"}}}}})
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			if log, err := r.Route(t.Context(), "pi", "192.0.2.5", "two", "me", time.Hour); err != nil || log.Status != OK {
+				t.Error(log, err)
+			}
+		})
+	}
+	var ids []string // both are on their way before either is answered
+	for len(ids) < 2 {
+		m, err := wire.Read(t.Context(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.Type == wire.Command {
+			ids = append(ids, m.ID)
+		}
+	}
+	for i, id := range ids {
+		wire.Send(t.Context(), c, wire.Message{Type: wire.Result, Seq: uint64(i + 1), ID: id})
+	}
+	wg.Wait()
+	jobs, _ := r.store.Jobs()
+	if len(jobs) == 0 {
+		t.Fatal("it stays there for good")
+	}
+	last := jobs[len(jobs)-1].ID
+	r.RemoveJob(last)
+	if id, _ := r.store.addJob(jobs[0]); id <= last {
+		t.Fatal("a new job got an old one's number")
 	}
 }
 
@@ -761,10 +829,14 @@ func TestWhoMayConnect(t *testing.T) {
 	r := newRig(t, Config{})
 	r.connect("pi", nil)
 	arrivals := 0
-	for r.arrival("pi") == 0 {
-		if arrivals++; arrivals > burst {
-			t.Fatal("an agent may reconnect as often as it likes")
+	for wait, ok := r.arrival("pi"); ok; wait, ok = r.arrival("pi") {
+		if arrivals++; wait > 30*time.Second || arrivals > burst {
+			t.Fatal("an agent may keep as many connections waiting as it likes")
 		}
+	}
+	if _, resp, err := websocket.Dial(t.Context(), r.srv.URL+wire.Path, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + r.token}}}); err == nil || resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatal(err)
 	}
 	r.agents["pi"].budget = arrivalCost - pace/5 // a fifth of a second short
 	if start := time.Now(); r.connect("pi", nil) == nil || time.Since(start) < 200*time.Millisecond {
@@ -912,6 +984,11 @@ func TestSession(t *testing.T) {
 		t.Fatal(code)
 	}
 	r.store.AddUser("ann", Viewer) // a new password ends old sessions
+	r.store.AddUser("ann", "")
+	r.store.AddUser("new", "")
+	if users, _ := r.store.Users(); len(users) != 2 || users[0].Role != Viewer || users[1].Role != Admin {
+		t.Fatal("a new password made a viewer an admin: ", users)
+	}
 	if code, _ := r.call("GET", "/api/agents", "", with); code != 401 {
 		t.Fatal(code)
 	}

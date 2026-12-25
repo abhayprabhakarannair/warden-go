@@ -144,6 +144,9 @@ func (s *Server) webhook(ctx context.Context, a Alert) error {
 	return post(ctx, s.conf.Webhook, http.Header{"Content-Type": {"application/json"}}, b)
 }
 
+// A redirect would turn the message into a request for a page, whose answer looks like success.
+var poster = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
 func post(ctx context.Context, url string, h http.Header, body []byte) error {
 	ctx, done := context.WithTimeout(ctx, 15*time.Second)
 	defer done()
@@ -152,7 +155,7 @@ func post(ctx context.Context, url string, h http.Header, body []byte) error {
 		return errors.New("bad address")
 	}
 	req.Header = h
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := poster.Do(req)
 	if err != nil {
 		// The address can hold a secret (a webhook's usually does), and the plain error quotes it.
 		return errors.Unwrap(err)

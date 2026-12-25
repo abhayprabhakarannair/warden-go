@@ -39,7 +39,7 @@
 </div>
 
 <style>
-  .banner { --c: var(--muted); border-radius: 14px; padding: 18px; background: color-mix(in srgb, var(--c) 12%, var(--surface)); }
+  .banner { --c: var(--muted); border-radius: 14px; padding: 18px; background: color-mix(in srgb, var(--c) 8%, var(--surface)); }
   .good { --c: var(--good); }
   .warn { --c: var(--warn); }
   .bad { --c: var(--bad); }

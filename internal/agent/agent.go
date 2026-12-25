@@ -60,6 +60,7 @@ type Agent struct {
 	seq    uint64
 	done   map[string]bool // command ids seen, so that a repeat never runs twice
 	doneQ  []string
+	turn   chan struct{} // closed when the last command that came has run
 	wake   chan struct{} // closed and replaced when there is something new to send
 	bye    string        // set when leaving on purpose
 }
@@ -208,10 +209,26 @@ func (a *Agent) setState(module string, state any, pollErr error) {
 	a.notify()
 }
 
+// obey runs a command once those that came before it have: the last word on a route must be the one said last.
+func (a *Agent) obey(ctx context.Context, m wire.Message) {
+	done := make(chan struct{})
+	a.mu.Lock()
+	before := a.turn
+	a.turn = done
+	a.mu.Unlock()
+	go func() {
+		defer close(done)
+		if before != nil {
+			<-before
+		}
+		a.handle(ctx, m)
+	}()
+}
+
 // handle runs a command from the control plane. An id is run at most once, whatever the network does.
 func (a *Agent) handle(ctx context.Context, m wire.Message) {
 	a.mu.Lock()
-	if m.ID == "" || a.done[m.ID] {
+	if m.ID == "" || len(m.ID) > 64 || a.done[m.ID] {
 		a.mu.Unlock()
 		return
 	}
@@ -226,7 +243,7 @@ func (a *Agent) handle(ctx context.Context, m wire.Message) {
 	c, ok := a.commands[m.Name]
 	result := wire.Message{Type: wire.Result, ID: m.ID}
 	if !ok {
-		result.Error = "unknown command " + m.Name
+		result.Error = "unknown command " + house.Cut(m.Name)
 	} else if bad := c.Check(m.Args); bad != "" {
 		result.Error = bad
 	} else if late := a.host.Now().Sub(time.UnixMilli(m.At)); c.After != nil && late.Abs() > time.Minute {

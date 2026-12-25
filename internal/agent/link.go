@@ -158,7 +158,7 @@ func (a *Agent) session1(ctx context.Context, target string, opts *websocket.Dia
 			case wire.Ack:
 				a.ack(m.Seq)
 			case wire.Command:
-				go a.handle(ctx, m) // outlives this connection: its result waits in the outbox
+				a.obey(ctx, m) // outlives this connection: its result waits in the outbox
 			}
 		}
 	}()

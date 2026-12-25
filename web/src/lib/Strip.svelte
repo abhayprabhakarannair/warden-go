@@ -11,7 +11,7 @@
 </div>
 
 <style>
-  .strip { flex-basis: 100%; display: flex; align-items: flex-end; gap: 1px; height: 16px; }
+  .strip { forced-color-adjust: none; flex-basis: 100%; display: flex; align-items: flex-end; gap: 1px; height: 16px; }
   i { flex: 1; height: 5px; border-radius: 1px; background: var(--sunk); }
   .ok { background: color-mix(in srgb, var(--good) 65%, var(--surface)); }
   .bad { height: 11px; background: var(--warn); }

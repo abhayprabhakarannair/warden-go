@@ -1,8 +1,7 @@
 <script lang="ts">
-  import { at } from './format';
   import { home } from './home.svelte';
   import Icon from './Icon.svelte';
-  import { data, devices, linkTone, type Placed } from './logic';
+  import { data, devices, linkTone, reason, type Placed } from './logic';
   import RouteDialog from './RouteDialog.svelte';
   import type { Agent } from './types';
   import When from './When.svelte';
@@ -18,6 +17,7 @@
 
   // By address, so that what the dialog says stays true while it is open.
   let picked = $state('');
+  let last = ''; // moved, it is another button in another list: whoever uses the keyboard goes along
   const device = $derived(all.find(d => d.ip === picked));
 
   function where(d: Placed) {
@@ -29,7 +29,7 @@
 
 {#snippet inside(d: Placed)}
   <span class="what"><b>{d.name || 'Unnamed'}</b><span class="muted">{[d.ip, where(d)].filter(Boolean).join(' · ')}</span></span>
-  <span class="side muted">{d.until ? `until ${at(d.until, home.now)}` : d.why}</span>
+  <span class="side muted">{reason(d, home.now)}</span>
 {/snippet}
 
 <div class={['list', { stale: !fresh }]}>
@@ -46,7 +46,8 @@
         <div class="items">
           {#each list as d (d.ip)}
             {#if may && d.reserved}
-              <button class="device" aria-disabled={home.waits(agent.name, 'route', d.ip)} onclick={() => { if (!home.waits(agent.name, 'route', d.ip)) picked = d.ip; }}>{@render inside(d)}<Icon name="open" /></button>
+              <button class="device" aria-disabled={home.waits(agent.name, 'route', d.ip)} onclick={() => { if (!home.waits(agent.name, 'route', d.ip)) picked = last = d.ip; }}
+                {@attach el => { if (d.ip === last && document.activeElement === document.body) el.focus(); }}>{@render inside(d)}<Icon name="open" /></button>
             {:else}
               <div class="device">{@render inside(d)}</div>
             {/if}

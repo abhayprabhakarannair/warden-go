@@ -29,6 +29,14 @@ test('a wrong password says so and keeps the name', async ({ page }) => {
   await expect(page.getByLabel('Name')).toHaveValue('demo');
 });
 
+test('says why a login over http does not last', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByText('https://')).toHaveCount(0);
+  await page.addInitScript(() => Object.defineProperty(window, 'isSecureContext', { value: false }));
+  await page.reload();
+  await expect(page.getByText('https://')).toBeVisible();
+});
+
 test('someone who may only look gets no buttons that do something', async ({ page }) => {
   await login(page, 'guest');
   await expect(page.getByRole('main').getByRole('button')).toHaveCount(0);
@@ -147,7 +155,7 @@ test('says when it is cut off, and comes back by itself', async ({ page }) => {
   await login(page, 'demo', 'http://127.0.0.1:8097/');
   cut = true;
   for (const s of ends) s.destroy();
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('No connection to the control plane');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('No connection to the server');
   await expect(page.getByRole('button', { name: 'Sleep desktop' })).toHaveCount(0);
   cut = false;
   await expect(page.getByRole('button', { name: 'Sleep desktop' })).toBeVisible({ timeout: 15_000 });
@@ -222,7 +230,7 @@ test.describe('a made-up home', () => {
   });
 
   test('names what is wrong, and mutes it', async ({ page }) => {
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText('router is not answering');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('router is not answering. 1 other problem');
     await page.getByRole('button', { name: 'Mute: nas has little memory left' }).click();
     await expect.poll(() => asked).toEqual([['POST', '/api/mutes', { key: 'nas/mem', muted: true }]]);
   });
@@ -290,6 +298,33 @@ test.describe('a made-up home', () => {
     await expect.poll(() => asked).toEqual([['POST', '/api/agents/pc/commands', { name: 'suspend', args: {} }]]);
   });
 
+  test('a problem on a machine without buttons leaves its name readable', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await update(page, { agents: [agent('router', { modules: { devices: { data: { devices: [] }, error: 'the access point does not answer: connection refused', at: now } } })] });
+    await expect(page.getByText('the access point')).toBeVisible();
+    expect((await page.locator('summary', { hasText: 'router' }).boundingBox())!.height).toBeLessThan(60);
+  });
+
+  test('keeps the links where they are when a device goes back by itself', async ({ page }) => {
+    const router = (routes: object) => agent('router', { modules: {
+      links: { data: { active: 'one', links: [link('one'), link('two')], can_route: true, routes } as never, at: now },
+      devices: { data: { devices: [{ ip: '192.0.2.5', name: 'tv', reserved: true }] }, at: now },
+    } });
+    await page.goto('/#devices');
+    await update(page, { agents: [router({ '192.0.2.5': { link: 'two', active: true } })] });
+    await page.getByRole('button', { name: /^tv/ }).click();
+    const two = page.getByRole('dialog').getByRole('button', { name: /^two/ }), before = await two.boundingBox();
+    await update(page, { agents: [router({})] });
+    await expect(page.getByRole('button', { name: 'Back to automatic' })).toBeDisabled();
+    expect(await two.boundingBox()).toEqual(before);
+    await page.keyboard.press('Escape');
+    // A device that is moved keeps the keyboard, though it is in another list then.
+    await page.getByRole('button', { name: /^tv/ }).click();
+    await two.click();
+    await update(page, { agents: [router({ '192.0.2.5': { link: 'two', active: true } })] });
+    await expect(page.locator('section', { hasText: 'On two' }).getByRole('button', { name: /^tv/ })).toBeFocused();
+  });
+
   test('checks before it says that nobody answers', async ({ page }) => {
     await page.clock.install();
     await page.goto('/#now');
@@ -299,6 +334,6 @@ test.describe('a made-up home', () => {
     await page.clock.runFor(46_000);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Checking…');
     await page.clock.runFor(5000);
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText('No connection to the control plane');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('No connection to the server');
   });
 });

@@ -1,9 +1,9 @@
 <!-- A router's links, the devices moved to one of them, and shortcuts to move more. -->
 <script lang="ts">
-  import { DAY, MIN, at, duration } from './format';
+  import { DAY, MIN, duration } from './format';
   import { home } from './home.svelte';
   import LinkRow from './LinkRow.svelte';
-  import { data, devices, health } from './logic';
+  import { data, devices, health, reason } from './logic';
   import { poll, seriesPath } from './poll.svelte';
   import type { Agent, Series } from './types';
   import When from './When.svelte';
@@ -12,8 +12,8 @@
   const links = $derived(data(agent, 'links')!);
   const fresh = $derived(home.fresh(agent));
 
-  // wardend takes 16 metrics at once.
-  const metrics = $derived(links.links.slice(0, 5).flatMap(l => [`up:${l.name}`, `loss:${l.name}`, `latency:${l.name}`]));
+  const STRIPS = 5; // wardend takes 16 metrics at once
+  const metrics = $derived(links.links.slice(0, STRIPS).flatMap(l => [`up:${l.name}`, `loss:${l.name}`, `latency:${l.name}`]));
   const day = poll<Series>(() => seriesPath(agent.name, metrics, 24, 288));
 
   const list = $derived(devices(agent, home.jobs));
@@ -27,8 +27,8 @@
 <section class={{ stale: !fresh }}>
   <h2>{title}{#if !fresh}<span class="muted">as last seen <When t={agent.online ? home.seen : agent.seen} /></span>{/if}</h2>
   <div class="items">
-    {#each links.links as link (link.name)}
-      <LinkRow {agent} {link} active={links.active === link.name} parts={health(day.data?.series, link.name, day.data?.from ?? home.now - DAY, day.data?.to ?? home.now, 48)} />
+    {#each links.links as link, i (link.name)}
+      <LinkRow {agent} {link} active={links.active === link.name} parts={i < STRIPS ? health(day.data?.series, link.name, day.data?.from ?? home.now - DAY, day.data?.to ?? home.now, 48) : undefined} />
     {/each}
   </div>
   {#if data(agent, 'devices')}
@@ -36,7 +36,7 @@
       {#each list.filter(d => d.chosen !== 'auto') as d (d.ip)}
         {const waits = $derived(home.waits(agent.name, 'route', d.ip))}
         <p>
-          <span><b>{d.name || d.ip}</b> on {d.via || 'no link'}{#if d.via !== d.chosen}{' '}({d.why}){/if}{#if d.until}{' '}until {at(d.until, home.now)}{/if}</span>
+          <span><b>{d.name || d.ip}</b> on {d.via || 'no link'}{#if d.trouble || d.until}{d.trouble ? ', ' : ' '}{reason(d, home.now)}{/if}</span>
           {#if may}<button class="link" aria-disabled={waits} aria-label="{d.name || d.ip} back to automatic" onclick={() => home.move(agent.name, d, 'auto')}>{waits ? 'Ending…' : 'End'}</button>{/if}
         </p>
       {/each}

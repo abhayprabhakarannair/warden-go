@@ -205,6 +205,11 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown token", http.StatusUnauthorized)
 		return
 	}
+	wait, ok := s.arrival(name)
+	if !ok {
+		http.Error(w, "too many connections", http.StatusTooManyRequests)
+		return
+	}
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{wire.Protocol}})
 	if err != nil {
 		return
@@ -225,7 +230,7 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 		c.Close(websocket.StatusPolicyViolation, "expected hello")
 		return
 	}
-	time.Sleep(s.arrival(name))
+	time.Sleep(wait)
 	if !s.online(name, digest(token), hello, c) {
 		return
 	}
@@ -258,14 +263,18 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 	s.offline(name, c, reason)
 }
 
-// arrival is how long an agent has to wait before it is let in, so that one that keeps reconnecting can't fill the record.
-func (s *Server) arrival(name string) time.Duration {
+// arrival is how long an agent has to wait before it is let in, so that one that keeps reconnecting can't fill the
+// record. It is not ok if some of its connections are waiting already: those cost memory.
+func (s *Server) arrival(name string) (wait time.Duration, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if a := s.agents[name]; a != nil {
-		return a.spend(s.now(), arrivalCost)
+		if a.spend(s.now(), 0) > 20*time.Second {
+			return 0, false
+		}
+		return a.spend(s.now(), arrivalCost), true
 	}
-	return 0
+	return 0, true
 }
 
 func (s *Server) online(name, secret string, hello wire.Message, c *websocket.Conn) bool {
@@ -280,11 +289,11 @@ func (s *Server) online(name, secret string, hello wire.Message, c *websocket.Co
 			return false
 		}
 	}
-	now := s.now()
+	now, version := s.now(), wire.Clean(hello.Version, 40)
 	if a.conn != nil { // its old connection died and we hadn't noticed yet
 		a.conn.CloseNow()
 	} else {
-		data := map[string]any{"version": hello.Version}
+		data := map[string]any{"version": version}
 		if a.Seen > 0 {
 			data["after_s"] = (now.UnixMilli() - a.Seen) / 1000
 			data["reason"] = a.Reason
@@ -295,7 +304,7 @@ func (s *Server) online(name, secret string, hello wire.Message, c *websocket.Co
 		a.Seen = now.UnixMilli()
 	}
 	a.secret = secret
-	a.conn, a.Online, a.Reason, a.Version, a.Commands = c, true, "", wire.Clean(hello.Version, 40), hello.Commands
+	a.conn, a.Online, a.Reason, a.Version, a.Commands = c, true, "", version, hello.Commands
 	// It is about to send all of them anew. One no longer configured must go.
 	maps.DeleteFunc(a.Modules, func(name string, _ Module) bool { return !slices.Contains(hello.Modules, name) })
 	s.save(a)
@@ -349,6 +358,7 @@ func (s *Server) handle(a *Agent, session string, m wire.Message, now time.Time)
 		}
 		next := Module{Data: data, Error: wire.Clean(m.Error, 200), At: now.UnixMilli()}
 		a.Modules[m.Module] = next
+		a.Seen = min(a.Seen, next.At) // if the clock went back, or all it sends would count as old
 		if m.Module == "links" && a.Usage == nil {
 			s.tally(a)
 			s.tellAgent(a)

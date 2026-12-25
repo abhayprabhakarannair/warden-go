@@ -42,7 +42,8 @@ CREATE TABLE commands (
 ) STRICT;
 CREATE INDEX commands_at ON commands (at);
 CREATE TABLE jobs (
-	id INTEGER PRIMARY KEY, agent TEXT NOT NULL, name TEXT NOT NULL, args TEXT NOT NULL, by TEXT NOT NULL,
+	id INTEGER PRIMARY KEY AUTOINCREMENT, -- never given twice: a slow run must not take a newer job for its own
+	agent TEXT NOT NULL, name TEXT NOT NULL, args TEXT NOT NULL, by TEXT NOT NULL,
 	cron TEXT NOT NULL, next INTEGER NOT NULL, enabled INTEGER NOT NULL, note TEXT NOT NULL,
 	last INTEGER NOT NULL DEFAULT 0, result TEXT NOT NULL DEFAULT '', back INTEGER NOT NULL DEFAULT 0
 ) STRICT;
@@ -273,18 +274,19 @@ type User struct {
 	Role string `json:"role"`
 }
 
-// AddUser creates a user, or gives an existing one a new password and role, and returns the password. Old sessions end.
+// AddUser creates a user, or gives an existing one a new password, and returns it. Old sessions end. Without a role, an
+// existing user keeps theirs and a new one is an admin.
 func (s *Store) AddUser(name, role string) (string, error) {
 	if !wire.ValidName(name) {
 		return "", errName
 	}
-	if role != Viewer && role != Admin {
+	if role != "" && role != Viewer && role != Admin {
 		return "", fmt.Errorf("role must be %s or %s", Viewer, Admin)
 	}
 	password := newSecret("")
 	return password, s.tx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`INSERT INTO users (name, role, secret) VALUES (?, ?, ?)
-			ON CONFLICT (name) DO UPDATE SET secret = excluded.secret, role = excluded.role`,
+		if _, err := tx.Exec(`INSERT INTO users (name, role, secret) VALUES (?1, ifnull(nullif(?2, ''), 'admin'), ?3)
+			ON CONFLICT (name) DO UPDATE SET secret = ?3, role = ifnull(nullif(?2, ''), role)`,
 			name, role, digest(password)); err != nil {
 			return err
 		}

@@ -27,6 +27,7 @@ type Wake struct {
 	Machines  []Machine
 
 	seen map[string]*power
+	boot time.Time // by the clock
 }
 
 const (
@@ -110,6 +111,17 @@ func (w *Wake) Poll(ctx context.Context) (any, error) {
 	}
 	out := []wire.Machine{}
 	now := w.Host.Now()
+	// A router without a battery wakes up in the past, until it asks the network what time it is.
+	boot := now.Add(-w.Host.Uptime())
+	if jump := boot.Sub(w.boot); jump.Abs() > time.Minute {
+		for _, p := range w.seen {
+			p.since = p.since.Add(jump)
+			if !p.waking.IsZero() {
+				p.waking = p.waking.Add(jump)
+			}
+		}
+		w.boot = boot
+	}
 	for i, m := range w.Machines {
 		p := w.power(m.Name)
 		w.judge(m.Name, p, replies[i], now)

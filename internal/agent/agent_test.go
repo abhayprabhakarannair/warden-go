@@ -64,18 +64,31 @@ func TestCommandRunsOnce(t *testing.T) {
 func TestBadCommandsFail(t *testing.T) {
 	a, f := newFake(t)
 	for i, m := range []wire.Message{
-		{Name: "nope"}, {Name: "go"}, {Name: "break"},
+		{Name: "nope" + strings.Repeat("x", 100_000)}, {Name: "go"}, {Name: "break"},
 		{Name: "go", Args: map[string]string{"to": "c"}},
 		{Name: "go", Args: map[string]string{"to": "a", "extra": "x"}},
 	} {
 		m.ID = string(rune('a' + i))
 		a.handle(t.Context(), m)
-		if got := a.outbox[i]; got.ID != m.ID || got.Error == "" {
+		if got := a.outbox[i]; got.ID != m.ID || got.Error == "" || len(got.Error) > 1000 {
 			t.Errorf("%+v: result %+v", m, got)
 		}
 	}
 	if f.ran != 0 {
 		t.Error("a bad command ran")
+	}
+}
+
+func TestCommandsKeepTheirOrder(t *testing.T) {
+	a, _ := newFake(t)
+	for i := range 100 {
+		a.obey(t.Context(), wire.Message{ID: fmt.Sprint(i), Name: "go", Args: map[string]string{"to": "a"}})
+	}
+	<-a.turn
+	for i, r := range a.outbox {
+		if r.ID != fmt.Sprint(i) {
+			t.Fatalf("result %d is of command %s", i, r.ID)
+		}
 	}
 }
 

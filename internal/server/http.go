@@ -17,7 +17,7 @@ import (
 	"github.com/abhayprabhakarannair/warden-go/internal/wire"
 )
 
-const cookieName = "warden"
+const cookieName = "__Host-warden" // the prefix keeps other sites of the same domain from setting one
 
 type userKey struct{}
 
@@ -174,6 +174,9 @@ func headers(h http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-cache")
+		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/metrics" {
+			w.Header().Set("Cache-Control", "no-store") // who is at home is nothing to leave on a borrowed laptop
+		}
 		// Nobody gets to hold a connection by sending or reading slowly. The stream and agents set their own limits.
 		rc := http.NewResponseController(w)
 		rc.SetWriteDeadline(time.Now().Add(time.Minute))

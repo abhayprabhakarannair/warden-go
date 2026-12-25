@@ -29,7 +29,8 @@ const usage = `usage: wardend [command]
   (none)                         run the control plane
   agent add <name>               add an agent, or replace its token; prints the token once
   agent rm <name>                remove an agent and its measurements
-  user add <name> [viewer]       add an admin (or viewer), or replace a password; prints the password once
+  user add <name> [viewer|admin] add a user (an admin if not said), or replace a password and keep the role if not said;
+                                 prints the password once
   user rm <name>                 remove a user
   list                           list agents and users
   backup <file>                  write a copy of the database; safe while running
@@ -102,11 +103,7 @@ func run(args []string) error {
 	case "agent rm":
 		return store.RemoveAgent(arg(2))
 	case "user add":
-		role := server.Admin
-		if arg(3) != "" {
-			role = arg(3)
-		}
-		return show(store.AddUser(arg(2), role))
+		return show(store.AddUser(arg(2), arg(3)))
 	case "user rm":
 		return store.RemoveUser(arg(2))
 	case "list ":

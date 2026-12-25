@@ -139,11 +139,15 @@ func (s *Server) changeJobs(query string, args ...any) error {
 	return err
 }
 
-// Route moves a device to a link, for a while if life is set. Any earlier plan to move that device back is dropped.
+// Route moves a device to a link, for a while if life is set. Any earlier plan to move that device back is dropped, but
+// not one made meanwhile: two that drop each other's would leave the device there for good.
 func (s *Server) Route(ctx context.Context, agent, device, link, by string, life time.Duration) (CommandLog, error) {
 	// The way back is stored before the way there: whatever breaks in between, no device stays on a link for good that
 	// was meant for two hours.
-	var back int64
+	var earlier, back int64
+	if err := s.store.db.QueryRow("SELECT ifnull(max(id), 0) FROM jobs").Scan(&earlier); err != nil {
+		return CommandLog{}, err
+	}
 	if life > 0 && link != router.Auto {
 		var err error
 		if back, err = s.store.addJob(Job{
@@ -163,7 +167,7 @@ func (s *Server) Route(ctx context.Context, agent, device, link, by string, life
 	if c.Status != OK && back == 0 {
 		return c, nil // it may not have happened, and then the device still has to go back
 	}
-	if e := s.changeJobs("DELETE FROM jobs WHERE back AND id <> ? AND agent = ? AND args ->> 'device' = ?", back, agent, device); !errors.Is(e, ErrNotFound) {
+	if e := s.changeJobs("DELETE FROM jobs WHERE back AND id <= ? AND agent = ? AND args ->> 'device' = ?", earlier, agent, device); !errors.Is(e, ErrNotFound) {
 		err = errors.Join(err, e)
 	}
 	return c, err

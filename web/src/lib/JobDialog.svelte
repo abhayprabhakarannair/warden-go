@@ -3,7 +3,7 @@
   import Field from './Field.svelte';
   import { upper } from './format';
   import { home } from './home.svelte';
-  import { cron, devices, type Repeat } from './logic';
+  import { action, cron, devices, type Repeat } from './logic';
   import type { ArgSpec } from './types';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -16,7 +16,7 @@
   const zone = $derived(home.otherZone && `The server's time (${home.otherZone})`);
 
   function options(arg: ArgSpec): string[][] | undefined {
-    if (arg.options) return arg.options.map(o => [o, o]);
+    if (arg.options) return arg.options.map(o => [o, o === 'auto' ? 'automatic' : o]);
     const list = arg.name === 'device' && agent ? devices(agent).filter(d => d.reserved).map(d => [d.ip, d.name || d.ip]) : [];
     return list.length ? list : undefined;
   }
@@ -37,7 +37,7 @@
       <select bind:value={() => agent.name, v => (pickedAgent = v)}>{#each agents as a (a.name)}<option>{a.name}</option>{/each}</select>
     </Field>
     <Field label="Do">
-      <select bind:value={() => spec.name, v => (pickedName = v)}>{#each agent.commands as c (c.name)}<option>{c.name}</option>{/each}</select>
+      <select bind:value={() => spec.name, v => (pickedName = v)}>{#each agent.commands as c (c.name)}<option value={c.name}>{action(c.name)}</option>{/each}</select>
     </Field>
     {#each spec.args as arg (`${agent.name} ${spec.name} ${arg.name}`)}
       {const list = $derived(options(arg))}

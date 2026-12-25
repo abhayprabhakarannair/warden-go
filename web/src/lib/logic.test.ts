@@ -21,16 +21,25 @@ const router = agent('router', {
 
 test('each device shows the link it really uses, once', () => {
   const show = L.devices(router, [job({ agent: 'other', next: 1 }), job({ back: false, next: 2 }), job({ enabled: false, next: 3 }), job({})]);
-  expect(Object.fromEntries(show.map(d => [d.ip.slice(8), [d.via, d.why, d.chosen, d.until, d.away]]))).toEqual({
+  expect(Object.fromEntries(show.map(d => [d.ip.slice(8), [d.via, d.trouble ?? d.why, d.chosen, d.until, d.away]]))).toEqual({
     4: ['one', '', 'auto', undefined, undefined],
     5: ['two', 'chosen', 'two', 99, undefined],
-    6: ['one', 'chosen two is bad', 'two', undefined, undefined],
+    6: ['one', 'bad', 'two', undefined, undefined],
     7: ['two', 'its usual link', 'auto', undefined, undefined],
     8: ['one', '', 'auto', undefined, undefined],
     9: ['two', 'chosen', 'two', undefined, true],
-    10: ['one', 'chosen dead is down', 'dead', undefined, undefined],
+    10: ['one', 'down', 'dead', undefined, undefined],
   });
   expect(show).toHaveLength(7);
+});
+
+test('says why a device is where it is', () => {
+  const say = (more: Partial<L.Placed>) => L.reason({ ip: '1', via: 'one', chosen: 'two', why: 'chosen', ...more }, 1e12);
+  const until = 1e12 + 60_000, clock = say({ until });
+  expect(clock).toMatch(/^until .*\d/);
+  expect(say({})).toBe('chosen');
+  expect(say({ why: '', trouble: 'down' })).toBe('set to two, but it is down');
+  expect(say({ why: '', trouble: 'bad', until })).toBe(`set to two ${clock}, but it is bad`);
 });
 
 test('an agent and the machine it can wake are one', () => {
@@ -50,7 +59,7 @@ test('the sentence at the top', () => {
     return `${tone}: ${text}`;
   };
   const one = (...l: Partial<Link>[]) => [agent('router', { links: links(...l) })];
-  expect(say(one({}), [], false)).toBe('off: No connection to the control plane');
+  expect(say(one({}), [], false)).toBe('off: No connection to the server');
   expect(say([])).toBe('off: No agents yet');
   expect(say([agent('pc', {}, { online: false, reason: 'never' })])).toBe('off: Waiting for the first agent to connect');
   expect(say([agent('pc')])).toBe('good: Everything is fine');
@@ -60,11 +69,13 @@ test('the sentence at the top', () => {
   expect(say([agent('router', { links: { active: '', links: [] } })])).toBe('bad: No internet');
   expect(say([{ ...one({})[0]!, online: false, reason: 'lost' }])).toBe('bad: router is not answering');
   expect(say([{ ...one({})[0]!, online: false, reason: 'reboot' }])).toBe('off: router is restarting');
-  expect(say(one({}), [{ severity: 'critical' }])).toBe('bad: Internet is fine on one');
+  expect(say(one({}), [{ severity: 'critical' }])).toBe('bad: Internet is fine on one. 1 other problem');
   expect(say(one({ degraded: true }), [{ key: 'router/degraded:one', muted: true }])).toBe('info: Internet is poor on one');
   const gone = (reason: string, more: Partial<Agent> = {}) => agent('pi', {}, { online: false, reason, ...more });
   expect(say([gone('lost')])).toBe('bad: pi is not answering');
-  expect(say([...one({}), gone('stop')])).toBe('off: Internet is fine on one. pi has its agent stopped');
+  expect(say([...one({}), gone('stop')])).toBe('off: pi has stopped reporting. Internet is fine on one');
+  expect(say([gone('lost'), agent('router', { links: { active: '', links: [] } }), ...one({})], [{ key: 'pi/offline' }, { key: 'router/internet' }, { key: 'pc/disk:/' }, { key: 'pc/temp' }]))
+    .toBe('bad: pi is not answering. No internet. Internet is fine on one. 2 other problems');
   expect(say([gone('lost', { commands: [{ name: 'suspend' }] })])).toBe('good: Everything is fine'); // a PC that was turned off
   expect(say([gone('lost')], [{ key: 'pi/offline', muted: true }])).toBe('good: Nothing else is wrong');
   expect(say([agent('pc')], [{}])).toBe('warn: it is hot');
@@ -78,6 +89,9 @@ test('data allowance', () => {
   expect([mid.start.getMonth(), mid.end.getMonth(), mid.end.getDate()]).toEqual([0, 1, 21]);
   expect(at(600, '2030-02-05T12:00:00').over).toBeCloseTo(200, 0);
   expect(at(400, '2030-01-22T12:00:00').over).toBe(0); // too early to say
+  expect(L.overText(at(1500, '2030-02-05T12:00:00'), 'May')).toBe('500 B over');
+  expect(L.overText(at(600, '2030-02-05T12:00:00'), 'May')).toMatch(/^On pace to go 200 B over by May/);
+  expect(L.overText(at(400, '2030-02-05T12:00:00'), 'May')).toBe('');
   expect(L.allowance({}, 5, new Date('2030-02-05')).pct).toBeUndefined();
 });
 

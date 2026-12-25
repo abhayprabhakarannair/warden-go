@@ -111,6 +111,30 @@ test('does not claim to know what it cannot', async () => {
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => answer(url, init));
   await home.command('router', 'wake', { machine: 'pc' });
   expect(home.toast?.text).toBe('Not done: wake pc. Agent is offline.');
+  for (const between of [new Response('<h1>Bad gateway', { status: 502 }), new Response('<h1>Log in')]) { // a proxy's
+    answer.mockReturnValue(between);
+    await home.command('router', 'wake', { machine: 'pc' });
+    expect(home.toast?.text).toBe('Wake pc: no answer. It may have happened.');
+  }
+});
+
+test('says when a device moved to a link that is down', async () => {
+  streams[0]!.say('module', { agent: 'router', name: 'links', module: { data: { active: 'one', links: [{ name: 'one', status: 'online' }, { name: 'two', status: 'offline' }] } as never, at: 2 } });
+  answer.mockImplementation(() => Response.json({ status: 'ok' }));
+  vi.stubGlobal('localStorage', { setItem: () => { throw new Error('full'); } }); // only a shortcut is lost
+  await home.move('router', { ip: '192.0.2.5', name: 'tv', via: 'one', why: '', chosen: 'auto' }, 'two', 120);
+  expect(home.toast?.text).toBe('192.0.2.5 over two for 2 h, but two is down now');
+});
+
+test('a new version waits for a token that is shown only once', () => {
+  const reload = vi.fn();
+  vi.stubGlobal('location', { reload });
+  home.token = { agent: 'pi', token: 'x' };
+  streams[0]!.say('hello', hello({ version: '2' }));
+  expect(reload).not.toHaveBeenCalled();
+  home.token = undefined;
+  streams[0]!.say('hello', hello({ version: '3' }));
+  expect(reload).toHaveBeenCalled();
 });
 
 test('undoing a move restores what was there, with the time it had left', async () => {

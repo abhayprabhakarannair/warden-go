@@ -27,7 +27,7 @@
     <p class="empty">No problems so far</p>
   {/if}
 {:else}
-  <Days {items} />
+  <Days {items} heading="h2" />
   {#if !items.length}<p class="empty">{only === 'asked' ? 'Nobody has asked for anything yet' : 'Nothing has happened yet'}</p>{/if}
   {#if home.moreEvents || home.moreCommands}<button disabled={loading} onclick={older}>{loading ? 'Loading…' : 'Show older'}</button>{/if}
 {/if}

@@ -1,6 +1,6 @@
 // Everything the page works out from what wardend sends; logic.test.ts tests it.
 
-import { DAY, HOUR, MIN, bytes, clock, duration, list, ms, percent } from './format';
+import { DAY, HOUR, MIN, at, bytes, clock, duration, list, ms, percent } from './format';
 import type { Agent, Alert, CmdSpec, Device, Job, Link, LogEvent, Point, States, UsageRow } from './types';
 
 // What a table has under a key that came from outside, and not what every object has, such as "constructor".
@@ -10,7 +10,7 @@ export type Tone = 'good' | 'off' | 'info' | 'warn' | 'bad';
 
 export const data = <M extends keyof States>(agent: Agent | undefined, module: M) => agent?.modules[module]?.data as States[M] | undefined;
 
-export interface Placed extends Device { away?: boolean; via: string; why: string; chosen: string; until?: number }
+export interface Placed extends Device { away?: boolean; via: string; why: string; chosen: string; until?: number; trouble?: string }
 
 // The devices of an agent, each with the link its traffic takes and why.
 export function devices(agent: Agent, jobs: Job[] = []): Placed[] {
@@ -20,18 +20,24 @@ export function devices(agent: Agent, jobs: Job[] = []): Placed[] {
   for (const d of data(agent, 'devices')?.devices ?? []) all.set(d.ip, d);
   return [...all.values()].map(d => {
     const route = links?.routes?.[d.ip], prefer = links?.prefer?.[d.ip];
-    let via = links?.active ?? '', why = '';
+    let via = links?.active ?? '', why = '', trouble;
     if (route?.active) { via = route.link; why = 'chosen'; }
-    else if (route) why = `chosen ${route.link} is ${online.has(route.link) ? 'bad' : 'down'}`;
+    else if (route) trouble = online.has(route.link) ? 'bad' : 'down';
     else if (prefer && online.has(prefer)) { via = prefer; why = 'its usual link'; }
     const back = route && jobs.find(j => j.back && j.enabled && j.agent === agent.name && j.args.device === d.ip);
-    return { ...d, via, why, chosen: route?.link ?? 'auto', until: back?.next };
+    return { ...d, via, why, trouble, chosen: route?.link ?? 'auto', until: back?.next };
   });
 }
 
 const offline: Record<string, Power> = { suspend: 'asleep', shutdown: 'off', reboot: 'restarting', stop: 'stopped', never: 'new' };
 export type Power = 'on' | 'asleep' | 'off' | 'restarting' | 'waking' | 'stopped' | 'new' | 'lost' | 'unknown';
 export interface Box { name: string; power: Power; since: number; agent?: Agent; waker?: string }
+
+// Why a device is on the link it is on. A choice that can't be followed right now is still what counts later.
+export function reason(d: Placed, now: number) {
+  const until = d.until ? `until ${at(d.until, now)}` : '';
+  return d.trouble ? `set to ${d.chosen}${until && ` ${until}`}, but it is ${d.trouble}` : until || d.why;
+}
 
 // Agents and the machines that can be woken are often the same thing; this is each of them once.
 export function machines(agents: Agent[]): Box[] {
@@ -55,27 +61,28 @@ export const linkWord = (l: Link) => (l.status === 'offline' ? 'down' : l.status
 // Whoever uses it may turn it off or close its lid, so its silence is no alarm; wardend sees it the same way.
 export const sleeps = (a: Agent | undefined) => offers(a, 'suspend');
 
-const silent: Record<string, string> = { shutdown: 'is off', reboot: 'is restarting', stop: 'has its agent stopped', suspend: 'is asleep' };
+const silent: Record<string, string> = { shutdown: 'is off', reboot: 'is restarting', stop: 'has stopped reporting', suspend: 'is asleep' };
 
 // The one sentence at the top, from what is true now; alerts only come minutes later. Muting a problem takes its alarm
 // away, not the fact that the link in use is poor.
 export function headline(live: boolean, agents: Agent[], alerts: Alert[]): { tone: Tone; text: string } {
-  if (!live) return { tone: 'off', text: 'No connection to the control plane' };
+  if (!live) return { tone: 'off', text: 'No connection to the server' };
   if (!agents.length) return { tone: 'off', text: 'No agents yet' };
   const open = alerts.filter(a => !a.closed), muted = new Set(open.filter(a => a.muted).map(a => a.key));
   const rank: Tone[] = ['good', 'info', 'off', 'warn', 'bad'];
-  let tone: Tone = 'good';
-  const said: string[] = [], worse = (t: Tone) => { if (rank.indexOf(t) > rank.indexOf(tone)) tone = t; };
+  const all: { tone: Tone; said: string[] }[] = [];
   for (const a of agents) {
+    let tone: Tone = 'good';
+    const said: string[] = [], worse = (t: Tone) => { if (rank.indexOf(t) > rank.indexOf(tone)) tone = t; };
     const links = data(a, 'links');
     if (!a.online) {
       if (!links && (sleeps(a) || !['lost', 'stop'].includes(a.reason ?? '') || muted.has(`${a.name}/offline`))) continue;
       worse(a.reason === 'lost' ? 'bad' : 'off');
-      said.push(`${a.name} ${pick(silent, a.reason) ?? 'is not answering'}`);
+      all.push({ tone, said: [`${a.name} ${pick(silent, a.reason) ?? 'is not answering'}`] });
       continue;
     }
     if (!links) continue;
-    if (!links.active) { worse('bad'); said.push('No internet'); continue; }
+    if (!links.active) { all.push({ tone: 'bad', said: ['No internet'] }); continue; }
     const down = links.links.filter(l => l.status !== 'online' && !muted.has(`${a.name}/link:${l.name}`)).map(l => l.name);
     const bad = links.links.filter(l => linkTone(l) === 'warn' && !muted.has(`${a.name}/degraded:${l.name}`)).map(l => l.name);
     if (down.length || bad.length) worse('warn');
@@ -85,10 +92,14 @@ export function headline(live: boolean, agents: Agent[], alerts: Alert[]): { ton
     const others = bad.filter(n => n !== links.active);
     if (others.length) said.push(`${list(others)} ${others.length > 1 ? 'are' : 'is'} bad`);
     if (down.length) said.push(`${list(down)} ${down.length > 1 ? 'are' : 'is'} down`);
+    all.push({ tone, said });
   }
-  // Problems the sentence above doesn't name are listed under it.
-  const rest = open.filter(a => !a.muted);
-  for (const a of rest) worse(a.severity === 'critical' ? 'bad' : 'warn');
+  // The worst first. Problems it doesn't name are counted, and listed under it.
+  const said = all.sort((a, b) => rank.indexOf(b.tone) - rank.indexOf(a.tone)).flatMap(x => x.said);
+  const rest = open.filter(a => !a.muted), others = rest.filter(a => !/\/(offline|internet|(link|degraded):.*)$/.test(a.key)).length;
+  const tones = [...all.map(x => x.tone), ...rest.map((a): Tone => (a.severity === 'critical' ? 'bad' : 'warn'))];
+  const tone = rank[Math.max(0, ...tones.map(t => rank.indexOf(t)))]!;
+  if (said.length && others) said.push(`${others} other problem${others > 1 ? 's' : ''}`);
   if (!said.length) {
     if (agents.every(a => a.reason === 'never')) return { tone: 'off', text: 'Waiting for the first agent to connect' };
     said.push(rest.length > 1 ? `${rest.length} problems` : (rest[0]?.text ?? (open.length ? 'Nothing else is wrong' : 'Everything is fine')));
@@ -107,11 +118,11 @@ export function cycle(link: Pick<Link, 'cycle_day'>, now: Date) {
 // Where a link's data allowance stands, and by how much it will be passed at the pace so far.
 export function allowance(link: Pick<Link, 'cap_bytes' | 'cycle_day'>, used: number, now: Date) {
   const { start, end } = cycle(link, now);
-  if (!link.cap_bytes) return { start, end, over: 0 };
+  if (!link.cap_bytes) return { start, end, over: 0, past: 0 };
   const gone = (+now - +start) / (+end - +start);
   // A day or two says nothing about a month.
   const pace = gone > 0.1 ? used / gone : 0;
-  return { start, end, pct: (used / link.cap_bytes) * 100, over: Math.max(0, pace - link.cap_bytes) };
+  return { start, end, pct: (used / link.cap_bytes) * 100, over: Math.max(0, pace - link.cap_bytes), past: Math.max(0, used - link.cap_bytes) };
 }
 
 export type Health = '' | 'ok' | 'bad' | 'down';
@@ -169,6 +180,10 @@ const events: Record<string, (d: Data) => [Tone, string]> = {
   ups_mains: () => ['good', 'back on mains power'],
   job_failed: d => ['bad', `scheduled ${word(d.command, 'command')} ${word(d.result, 'failed')}`],
 };
+// What an agent can do, as people say it.
+const actions: Record<string, string> = { suspend: 'Sleep', shutdown: 'Shut down', reboot: 'Restart', wake: 'Wake a machine', route: 'Move a device' };
+export const action = (name: string) => pick(actions, name) ?? name;
+
 // An event as tone and text. One this page doesn't know still shows, as it came.
 export function describe(e: Pick<LogEvent, 'kind' | 'data'>): [Tone, string] {
   const d = e.data ?? {};
@@ -199,8 +214,8 @@ export function cronText(c: string) {
   return repeat ? `${repeat[1]} at ${clock(+new Date(2000, 0, 1, Number(h), Number(m)))}` : c;
 }
 
-// How far over its allowance a link will go, in words.
-export const overText = (over: number, end: string) => (over > 0 ? `On pace to go ${bytes(over)} over by ${end}` : '');
+// How far over its allowance a link is or will go, in words.
+export const overText = ({ past, over }: { past: number; over: number }, end: string) => (past > 0 ? `${bytes(past)} over` : over > 0 ? `On pace to go ${bytes(over)} over by ${end}` : '');
 
 // Round steps for a value axis from 0 to at least max.
 export function ticks(max: number, want = 4) {
