@@ -71,6 +71,7 @@ test('the sentence at the top', () => {
   expect(say([{ ...one({})[0]!, online: false, reason: 'reboot' }])).toBe('off: router is restarting');
   expect(say(one({}), [{ severity: 'critical' }])).toBe('bad: Internet is fine on one. 1 other problem');
   expect(say(one({ degraded: true }), [{ key: 'router/degraded:one', muted: true }])).toBe('info: Internet is poor on one');
+  expect(say([...one({}), agent('nas', {}, { online: false, reason: 'reboot' })], [{ key: 'nas/offline', severity: 'critical' }])).toBe('bad: Internet is fine on one. 1 other problem');
   const gone = (reason: string, more: Partial<Agent> = {}) => agent('pi', {}, { online: false, reason, ...more });
   expect(say([gone('lost')])).toBe('bad: pi is not answering');
   expect(say([...one({}), gone('stop')])).toBe('off: pi has stopped reporting. Internet is fine on one');

@@ -149,3 +149,16 @@ test('undoing a move restores what was there, with the time it had left', async 
   ]));
   expect(new Home().recent).toEqual([{ agent: 'router', ip: '192.0.2.5', link: 'one', minutes: 60 }]);
 });
+
+test('gets past more events of one moment than fit on a page', async () => {
+  const row = (id: number, at: number) => ({ id, agent: 'router', at, kind: 'x', data: {} });
+  const all = [...Array.from({ length: 250 }, (_, i) => row(1000 - i, 50)), row(2, 40)];
+  answer.mockImplementation(url => {
+    const before = Number(new URL(url, 'http://x').searchParams.get('before'));
+    return Response.json(all.filter(e => e.at < before).slice(0, 100));
+  });
+  streams[0]!.say('hello', hello({ events: all.slice(0, 100) }));
+  await home.older();
+  expect(home.events.at(-1)?.id).toBe(2);
+  expect(home.moreEvents).toBe(false);
+});

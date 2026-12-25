@@ -35,7 +35,7 @@
 {#if home.loggedOut}
   <Login />
 {:else if !home.seen}
-  <p class="empty" role="status">{home.checking ? 'Connecting…' : 'The server is not answering. Trying again…'}</p>
+  <p class="empty" role="status">{home.checking ? 'Connecting…' : 'Still waiting for the server…'}</p>
 {:else}
   <nav>
     <a class="brand" href="#now"><img src="./favicon.svg" alt="" />Warden</a>

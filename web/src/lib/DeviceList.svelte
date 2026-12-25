@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { home } from './home.svelte';
   import Icon from './Icon.svelte';
   import { data, devices, linkTone, reason, type Placed } from './logic';
@@ -19,6 +20,13 @@
   let picked = $state('');
   let last = ''; // moved, it is another button in another list: whoever uses the keyboard goes along
   const device = $derived(all.find(d => d.ip === picked));
+
+  // Once, when the button appears: on every update it would drag the page back to it.
+  function refocus(ip: string, el: HTMLElement) {
+    if (ip !== last || document.activeElement !== document.body) return;
+    last = '';
+    el.focus({ preventScroll: true });
+  }
 
   function where(d: Placed) {
     if (d.away) return 'away';
@@ -47,7 +55,7 @@
           {#each list as d (d.ip)}
             {#if may && d.reserved}
               <button class="device" aria-disabled={home.waits(agent.name, 'route', d.ip)} onclick={() => { if (!home.waits(agent.name, 'route', d.ip)) picked = last = d.ip; }}
-                {@attach el => { if (d.ip === last && document.activeElement === document.body) el.focus(); }}>{@render inside(d)}<Icon name="open" /></button>
+                {@attach el => untrack(() => refocus(d.ip, el))}>{@render inside(d)}<Icon name="open" /></button>
             {:else}
               <div class="device">{@render inside(d)}</div>
             {/if}

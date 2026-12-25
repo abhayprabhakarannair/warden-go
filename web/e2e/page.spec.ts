@@ -331,6 +331,23 @@ test.describe('a made-up home', () => {
     await expect(page.locator('section', { hasText: 'On two' }).getByRole('button', { name: /^tv/ })).toBeFocused();
   });
 
+  test('stays where it was scrolled to when devices change', async ({ page }) => {
+    const router = (signal: number) => agent('router', { modules: {
+      links: { data: { active: 'one', links: [link('one')], can_route: true }, at: now },
+      devices: { data: { devices: Array.from({ length: 40 }, (_, i) => ({ ip: `192.0.2.${i + 1}`, name: `d${i + 1}`, reserved: true, signal })) }, at: now },
+    } });
+    await page.goto('/#devices');
+    await update(page, { agents: [router(-50)] });
+    await page.getByRole('button', { name: /^d1 / }).click();
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => { (document.activeElement as HTMLElement).blur(); scrollTo(0, 900); });
+    const at = await page.evaluate(() => scrollY);
+    expect(at).toBeGreaterThan(300);
+    for (const signal of [-60, -70]) await update(page, { agents: [router(signal)] });
+    await page.waitForTimeout(200);
+    expect(await page.evaluate(() => scrollY)).toBe(at);
+  });
+
   test('checks before it says that nobody answers', async ({ page }) => {
     await page.clock.install();
     await page.goto('/#now');

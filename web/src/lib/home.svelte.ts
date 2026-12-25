@@ -212,10 +212,15 @@ export class Home {
   }
 
   async older() {
-    const get = <T>(what: string, before: number) => this.attempt<T[]>('GET', `api/${what}?limit=${EVENTS}&before=${before + 1}`);
+    const get = async <T extends { id: unknown; at: number }>(what: string, have: T[]) => {
+      const last = have.at(-1)!.at, ask = (before: number) => this.attempt<T[]>('GET', `api/${what}?limit=${EVENTS}&before=${before}`);
+      const rows = await ask(last + 1); // others of the same millisecond may be missing
+      // More of them than fit on a page: go on without the rest, or there would be no way past.
+      return rows && rows.length >= EVENTS && rows.every(r => have.some(h => h.id === r.id)) ? ask(last) : rows;
+    };
     const [events, commands] = await Promise.all([
-      this.moreEvents && get<LogEvent>('events', this.events.at(-1)!.at),
-      this.moreCommands && get<Command>('commands', this.commands.at(-1)!.at),
+      this.moreEvents && get<LogEvent>('events', this.events),
+      this.moreCommands && get<Command>('commands', this.commands),
     ]);
     if (events) { this.events = merge(this.events, events); this.moreEvents = events.length >= EVENTS; }
     if (commands) { this.commands = merge(this.commands, commands); this.moreCommands = commands.length >= EVENTS; }

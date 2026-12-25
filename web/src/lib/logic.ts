@@ -70,7 +70,7 @@ export function headline(live: boolean, agents: Agent[], alerts: Alert[]): { ton
   if (!agents.length) return { tone: 'off', text: 'No agents yet' };
   const open = alerts.filter(a => !a.closed), muted = new Set(open.filter(a => a.muted).map(a => a.key));
   const rank: Tone[] = ['good', 'info', 'off', 'warn', 'bad'];
-  const all: { tone: Tone; said: string[] }[] = [];
+  const all: { tone: Tone; said: string[] }[] = [], gone = new Set<string>();
   for (const a of agents) {
     let tone: Tone = 'good';
     const said: string[] = [], worse = (t: Tone) => { if (rank.indexOf(t) > rank.indexOf(tone)) tone = t; };
@@ -78,6 +78,7 @@ export function headline(live: boolean, agents: Agent[], alerts: Alert[]): { ton
     if (!a.online) {
       if (!links && (sleeps(a) || !['lost', 'stop'].includes(a.reason ?? '') || muted.has(`${a.name}/offline`))) continue;
       worse(a.reason === 'lost' ? 'bad' : 'off');
+      gone.add(`${a.name}/offline`);
       all.push({ tone, said: [`${a.name} ${pick(silent, a.reason) ?? 'is not answering'}`] });
       continue;
     }
@@ -96,7 +97,7 @@ export function headline(live: boolean, agents: Agent[], alerts: Alert[]): { ton
   }
   // The worst first. Problems it doesn't name are counted, and listed under it.
   const said = all.sort((a, b) => rank.indexOf(b.tone) - rank.indexOf(a.tone)).flatMap(x => x.said);
-  const rest = open.filter(a => !a.muted), others = rest.filter(a => !/\/(offline|internet|(link|degraded):.*)$/.test(a.key)).length;
+  const rest = open.filter(a => !a.muted), others = rest.filter(a => !gone.has(a.key) && !/\/(internet|(link|degraded):.*)$/.test(a.key)).length;
   const tones = [...all.map(x => x.tone), ...rest.map((a): Tone => (a.severity === 'critical' ? 'bad' : 'warn'))];
   const tone = rank[Math.max(0, ...tones.map(t => rank.indexOf(t)))]!;
   if (said.length && others) said.push(`${others} other problem${others > 1 ? 's' : ''}`);

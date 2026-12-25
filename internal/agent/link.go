@@ -135,7 +135,7 @@ func (a *Agent) once(ctx context.Context, target string, opts *websocket.DialOpt
 		return err
 	}
 	defer c.CloseNow()
-	c.SetReadLimit(wire.MaxFrame)
+	c.SetReadLimit(8 << 10) // it is only sent commands, and those wait in memory for their turn
 
 	// Not derived from ctx: on shutdown the goodbye still has to go out.
 	conn, cancel := context.WithCancel(context.WithoutCancel(ctx))
