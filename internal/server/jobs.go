@@ -179,8 +179,11 @@ func (s *Server) runJobs(ctx context.Context) error {
 		return err
 	}
 	now := s.now()
+	due := func(j Job) bool { return j.Enabled && j.Next <= now.UnixMilli() }
 	for _, j := range list {
-		if !j.Enabled || j.Next > now.UnixMilli() {
+		if !due(j) || j.Back && slices.ContainsFunc(list, func(o Job) bool {
+			return due(o) && !o.Back && o.Name == "route" && o.Agent == j.Agent && o.Args["device"] == j.Args["device"]
+		}) { // which of the two arrived last would be chance
 			continue
 		}
 		s.mu.Lock()

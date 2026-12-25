@@ -81,10 +81,13 @@ func (w *Wake) wake(_ context.Context, args map[string]string) (string, error) {
 			return "", err
 		}
 		p := w.power(m.Name)
-		p.waking, p.wasDown = w.Host.Now(), p.state != "on"
+		p.waking, p.wasDown = w.now(), p.state != "on"
 	}
 	return "wake packet sent to " + args["machine"], nil
 }
+
+// now is the time by the clock alone: with Go's monotonic reading in it, a clock that was set would go unnoticed.
+func (w *Wake) now() time.Time { return w.Host.Now().Round(0) }
 
 func (w *Wake) power(name string) *power {
 	if w.seen == nil {
@@ -110,10 +113,12 @@ func (w *Wake) Poll(ctx context.Context) (any, error) {
 		}
 	}
 	out := []wire.Machine{}
-	now := w.Host.Now()
+	now := w.now()
 	// A router without a battery wakes up in the past, until it asks the network what time it is.
 	boot := now.Add(-w.Host.Uptime())
-	if jump := boot.Sub(w.boot); jump.Abs() > time.Minute {
+	if jump := boot.Sub(w.boot); w.boot.IsZero() {
+		w.boot = boot
+	} else if jump.Abs() > time.Minute {
 		for _, p := range w.seen {
 			p.since = p.since.Add(jump)
 			if !p.waking.IsZero() {

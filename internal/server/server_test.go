@@ -647,6 +647,11 @@ func TestRefusals(t *testing.T) {
 
 // What is planned for later wins over the end of what was asked for before.
 func TestAPlannedRouteEndsATimedOne(t *testing.T) {
+	t.Run("later", func(t *testing.T) { plannedRoute(t, time.Hour) })
+	t.Run("at the same time", func(t *testing.T) { plannedRoute(t, 0) })
+}
+
+func plannedRoute(t *testing.T, end time.Duration) {
 	r := newRig(t, Config{})
 	c := r.connect("pi", []wire.CmdSpec{{Name: "route", Args: []wire.ArgSpec{{Name: "device"}, {Name: "link", Options: []string{"auto", "two"}}}}})
 	go func() {
@@ -662,15 +667,18 @@ func TestAPlannedRouteEndsATimedOne(t *testing.T) {
 		}
 	}()
 	args := func(link string) map[string]string { return map[string]string{"device": "192.0.2.5", "link": link} }
-	r.store.addJob(Job{Agent: "pi", Name: "route", Args: args("auto"), Next: r.time.Add(time.Hour).UnixMilli(), Back: true})
+	r.store.addJob(Job{Agent: "pi", Name: "route", Args: args("auto"), Next: r.time.Add(end).UnixMilli(), Back: true})
 	r.store.addJob(Job{Agent: "pi", Name: "route", Args: args("two"), Next: r.time.UnixMilli()})
 	if err := r.runJobs(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+	for limit := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		if jobs, _ := r.store.Jobs(); len(jobs) == 0 {
+			if asked, _ := r.store.Commands(1<<60, 9); len(asked) != 1 || asked[0].Args["link"] != "two" {
+				t.Fatalf("%+v", asked)
+			}
 			return
-		} else if time.Now().After(end) {
+		} else if time.Now().After(limit) {
 			t.Fatalf("%+v", jobs)
 		}
 	}

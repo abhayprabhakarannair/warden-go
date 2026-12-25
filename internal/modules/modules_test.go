@@ -216,6 +216,24 @@ func TestWake(t *testing.T) {
 	if since := time.UnixMilli(out.(wire.Wake).Machines[0].Since); began.AddDate(0, 3, 0).Sub(since) > time.Hour {
 		t.Fatal("on since ", since)
 	}
+	w.now = time.Now()
+	m.wake(t.Context(), map[string]string{"machine": "pc"})
+	m.Poll(t.Context())
+	if s := fmt.Sprint(m.boot, m.seen["pc"].since, m.seen["pc"].waking); strings.Contains(s, "m=") {
+		t.Fatal("with a monotonic reading a clock that is set goes unnoticed: ", s)
+	}
+}
+
+func TestWakeBeforeTheFirstPing(t *testing.T) {
+	w := newWorld(t)
+	w.host.Ping = func(context.Context, string) (bool, error) { return false, nil }
+	w.host.Send = func(string, []byte) error { return nil }
+	m := &Wake{Host: w.host, Emit: w.emit, Broadcast: "192.0.2.255", Machines: []Machine{{"pc", "02:00:00:00:00:01", "192.0.2.1"}}}
+	m.wake(t.Context(), map[string]string{"machine": "pc"})
+	m.Poll(t.Context())
+	if got := m.seen["pc"].waking; !got.Equal(w.now) {
+		t.Fatal("waking since ", got)
+	}
 }
 
 func TestDevices(t *testing.T) {
