@@ -150,6 +150,49 @@ func TestAge(t *testing.T) {
 	}
 }
 
+// What the parts do alone, together: commands run in the order they came, and after a goodbye it stays away.
+func TestConnection(t *testing.T) {
+	a, _ := newFake(t)
+	const n = 100
+	order, came := make(chan string, n), make(chan bool, 9)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{wire.Protocol}})
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		came <- true
+		for i := range n {
+			wire.Send(r.Context(), c, wire.Message{Type: wire.Command, ID: fmt.Sprint(i), Name: "go", Args: map[string]string{"to": "a"}})
+		}
+		for {
+			m, err := wire.Read(r.Context(), c)
+			if err != nil || m.Type == wire.Bye {
+				return
+			}
+			if m.Type == wire.Result {
+				order <- m.ID
+			}
+		}
+	}))
+	defer s.Close()
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	go a.Connect(ctx, Server{URL: s.URL, Token: "x"})
+	<-came
+	for i := range n {
+		if id := <-order; id != fmt.Sprint(i) {
+			t.Fatalf("result %d is of command %s", i, id)
+		}
+	}
+	a.Leave(wire.ByeOff)
+	select {
+	case <-came:
+		t.Fatal("online again for its last second")
+	case <-time.After(2 * time.Second): // without a goodbye it takes one at most
+	}
+}
+
 // After its goodbye a machine stays away until it has slept, or for ten seconds if it doesn't.
 func TestGoodbyeSettles(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
