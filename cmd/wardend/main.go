@@ -81,6 +81,9 @@ func run(args []string) error {
 	}
 	path := env("WARDEND_DB", "wardend.db")
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		if arg(0) == "backup" {
+			return fmt.Errorf("there is no database %s: set WARDEND_DB", path)
+		}
 		log.Print("starting a new database: ", path) // a mistyped path would look like a wardend that forgot everything
 	}
 	store, err := server.Open(path)
@@ -200,6 +203,7 @@ type keypair struct {
 	mu        sync.Mutex
 	loaded    *tls.Certificate
 	at        time.Time
+	said      string // the last error logged
 }
 
 func (k *keypair) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
@@ -214,6 +218,10 @@ func (k *keypair) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	}
 	if k.loaded == nil {
 		return nil, err
+	}
+	if err != nil && err.Error() != k.said {
+		log.Printf("still using the old certificate: %v", err)
+		k.said = err.Error()
 	}
 	return k.loaded, nil // a renewal caught halfway: the old one still works
 }

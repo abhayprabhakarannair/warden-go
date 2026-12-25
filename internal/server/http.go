@@ -28,8 +28,11 @@ func (s *Server) Handler(page fs.FS) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+wire.Path, s.serveAgent)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		if err := s.store.db.PingContext(r.Context()); err != nil {
-			http.Error(w, "database", http.StatusServiceUnavailable)
+		s.mu.Lock()
+		broken := len(s.failing) > 0
+		s.mu.Unlock()
+		if broken {
+			http.Error(w, "it can't do its work: see its log", http.StatusServiceUnavailable)
 			return
 		}
 		fmt.Fprintln(w, "ok")
@@ -376,7 +379,7 @@ func (s *Server) hello(u User, ch chan []byte) ([]byte, error) {
 	events, err1 := s.store.Events("", 1<<60, 100)
 	commands, err2 := s.store.Commands(1<<60, 50)
 	jobs, err3 := s.store.Jobs()
-	alerts, err4 := s.store.Alerts(50)
+	alerts, err4 := s.alertsNow()
 	if err := errors.Join(err1, err2, err3, err4); err != nil {
 		return nil, err
 	}

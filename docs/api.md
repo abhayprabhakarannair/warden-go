@@ -18,6 +18,6 @@ JSON over HTTPS. Log in with HTTP Basic, best as a user of its own: `wardend use
 | `POST /api/agents` | `{name}`: a token for a new agent, or a new one for an old agent; `DELETE /api/agents/{agent}` |
 | `GET /api/stream` | server-sent events: `hello` with everything, then each change |
 | `GET /metrics` | the latest readings for Prometheus |
-| `GET /healthz` | no login; 200 if the database answers |
+| `GET /healthz` | no login; 200 while `wardend` can do its work, 503 when it can't use its database |
 
 Errors are `{"error": "…"}`, except where no handler is reached, which is plain text: 404 for a path that doesn't exist, 405 for a wrong method, 403 for a request from another site. Times are epoch milliseconds.

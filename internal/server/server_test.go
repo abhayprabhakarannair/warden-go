@@ -148,9 +148,7 @@ func TestAlerts(t *testing.T) {
 	r.expect("")
 
 	for range 2 { // the second time has nothing left to tell
-		if err := r.notify(t.Context()); err != nil {
-			t.Fatal(err)
-		}
+		r.notify(t.Context())
 	}
 	if len(got) != 4 || !strings.HasPrefix(got[0], "Over: one is down") {
 		t.Fatalf("told %q", got)

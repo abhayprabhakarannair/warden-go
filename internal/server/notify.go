@@ -22,6 +22,9 @@ type target struct {
 	wait   time.Duration // after a failure, doubled each time
 	next   time.Time
 	left   map[string]*allowance // by agent
+
+	failing failure // guarded by the server's mu: why the last message didn't get through
+	trouble Alert   // the one about wardend itself that was sent there, until its end was
 }
 
 // allowance is how many messages about one agent may still go out. One that flaps, or that someone took over, must not
@@ -58,22 +61,66 @@ func (t *target) allowance(agent string, now time.Time) *allowance {
 // errRefused means that the message is at fault and not the target.
 var errRefused = errors.New("the message was refused")
 
-func (s *Server) notify(ctx context.Context) error {
-	var errs error
+func (s *Server) notify(ctx context.Context) {
 	for _, t := range s.targets {
 		now := s.now()
 		if now.Before(t.next) {
 			continue
 		}
-		if err := s.notifyOne(ctx, t, now); err != nil {
+		err := s.notifyTrouble(ctx, t, now)
+		if err == nil {
+			err = s.notifyOne(ctx, t, now)
+		}
+		if err != nil {
 			t.wait = min(max(2*t.wait, 10*time.Second), 10*time.Minute)
 			t.next = now.Add(t.wait)
-			errs = errors.Join(errs, fmt.Errorf("%s: %w", t.column, err))
 		} else {
 			t.wait = 0
 		}
 	}
-	return errs
+}
+
+// deliver sends a message and keeps in mind whether that works. Only a message that got through says that it does again.
+func (s *Server) deliver(ctx context.Context, t *target, a Alert) error {
+	err := t.send(ctx, a)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case errors.Is(err, errRefused):
+		log.Printf("%s: %q: %v", t.column, a.Text, err) // and on to the next
+		return nil
+	case err == nil:
+		t.failing = failure{}
+	case ctx.Err() == nil:
+		if t.failing.why != err.Error() {
+			log.Printf("notifying: %s: %v", t.column, err)
+		}
+		t.failing = failure{why: err.Error()}
+	}
+	return err
+}
+
+// notifyTrouble tells of what can't be stored as an alert, once, and of its end.
+func (s *Server) notifyTrouble(ctx context.Context, t *target, now time.Time) error {
+	s.mu.Lock()
+	a, broken := s.trouble()
+	s.mu.Unlock()
+	switch told := t.trouble.Key != ""; {
+	case broken && !told && t.allowance("", now).left >= 1:
+		t.allowance("", now).left--
+	case !broken && told:
+		a = t.trouble
+		a.Closed = now.UnixMilli()
+	default:
+		return nil
+	}
+	if err := s.deliver(ctx, t, a); err != nil {
+		return err
+	}
+	if t.trouble = a; !broken {
+		t.trouble = Alert{}
+	}
+	return nil
 }
 
 func (s *Server) notifyOne(ctx context.Context, t *target, now time.Time) error {
@@ -88,7 +135,7 @@ func (s *Server) notifyOne(ctx context.Context, t *target, now time.Time) error 
 		if a.Closed > 0 {
 			told = 2
 		}
-		if !a.Muted {
+		if !a.Muted && a.Key != "wardend/"+t.column { // that it didn't work is no news there once it does
 			l, need := t.allowance(a.Agent, now), 1.0
 			if a.Severity != "critical" {
 				need += forCritical
@@ -102,9 +149,7 @@ func (s *Server) notifyOne(ctx context.Context, t *target, now time.Time) error 
 			} else if held {
 				a = Alert{Key: a.Agent + "/flood", Agent: a.Agent, Severity: "warning", Opened: now.UnixMilli(), Text: "Too many alerts about " + a.Agent + ": more will come late or only show on the page"}
 			}
-			if err := t.send(ctx, a); errors.Is(err, errRefused) {
-				log.Printf("%s: alert %d: %v", t.column, a.ID, err) // and on to the next
-			} else if err != nil {
+			if err := s.deliver(ctx, t, a); err != nil {
 				return err
 			}
 			if a.ID == 0 {

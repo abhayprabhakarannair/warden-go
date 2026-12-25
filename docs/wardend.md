@@ -23,7 +23,7 @@ Everything else is in `wardend -h`: users, agents, backup, and the environment v
 
 **Time.** Billing months and schedules follow `TZ`, a name such as `Asia/Kolkata`. After changing it, or anything else in `deploy/wardend/wardend.container`, run the `install` and `daemon-reload` lines above again: Podman reads the installed copy.
 
-**Alerts.** `WARDEND_NTFY` is a topic's address. Anyone who knows a topic on ntfy.sh can read it, so choose a long random name. An agent can have about 20 messages sent at once and then 4 an hour, by ntfy and by webhook alike; the last few are kept for critical alerts, and the page always shows them all.
+**Alerts.** `WARDEND_NTFY` is a topic's address. Anyone who knows a topic on ntfy.sh can read it, so choose a long random name. An agent can have about 20 messages sent at once and then 4 an hour, by ntfy and by webhook alike; the last few are kept for critical alerts, and the page always shows them all. To see that it works, stop the router's agent: ten minutes later you should hear of it. If messages stop getting through, the page says so. If the database can't be written, `wardend` says so by ntfy and webhook, and `/healthz` answers 503.
 
 **Updating.** Agents and `wardend` may be updated in any order: each ignores what it doesn't know. An older `wardend` refuses a newer one's database, so make a backup first.
 

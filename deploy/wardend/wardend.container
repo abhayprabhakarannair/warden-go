@@ -20,6 +20,7 @@ HealthInterval=1m
 
 [Service]
 Restart=always
+RestartSec=5
 
 [Install]
 WantedBy=default.target

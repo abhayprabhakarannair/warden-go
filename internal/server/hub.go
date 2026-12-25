@@ -41,8 +41,11 @@ type Agent struct {
 
 	conn   *websocket.Conn
 	secret string // digest of the token conn came with
-	budget float64
-	paidAt time.Time
+	// Each start of an agent is a session. If the one before the last comes back, two machines use one token.
+	session, replaced string
+	twice             time.Time
+	budget            float64
+	paidAt            time.Time
 }
 
 // An agent may send this many messages at once and then this many a second. An honest one needs one or two.
@@ -80,7 +83,8 @@ type Server struct {
 	means    map[seriesKey]mean
 	since    map[string]time.Time // alert condition -> first seen, or first missed once open
 
-	targets []*target // where alerts are sent; only notify uses them
+	failing map[string]failure // what Run can't do now, by what it is
+	targets []*target          // where alerts are sent
 }
 
 // Config is what a control plane needs besides its database.
@@ -95,7 +99,7 @@ type Config struct {
 func New(store *Store, conf Config) (*Server, error) {
 	s := &Server{
 		store: store, now: time.Now, conf: conf, agents: map[string]*Agent{}, watchers: map[chan []byte]bool{},
-		waiting: map[string]chan CommandLog{}, means: map[seriesKey]mean{}, since: map[string]time.Time{},
+		waiting: map[string]chan CommandLog{}, means: map[seriesKey]mean{}, since: map[string]time.Time{}, failing: map[string]failure{},
 	}
 	if conf.Ntfy != "" {
 		s.targets = append(s.targets, &target{column: "ntfy", send: s.ntfy})
@@ -303,6 +307,12 @@ func (s *Server) online(name, secret string, hello wire.Message, c *websocket.Co
 	if !a.Online {
 		a.Seen = now.UnixMilli()
 	}
+	if hello.Session == a.replaced && hello.Session != a.session {
+		a.twice = now
+	}
+	if hello.Session != a.session {
+		a.replaced, a.session = a.session, hello.Session
+	}
 	a.secret = secret
 	a.conn, a.Online, a.Reason, a.Version, a.Commands = c, true, "", version, hello.Commands
 	// It is about to send all of them anew. One no longer configured must go.
@@ -356,9 +366,9 @@ func (s *Server) handle(a *Agent, session string, m wire.Message, now time.Time)
 		if err != nil {
 			m.Error = "wardend can't use what it reports: " + err.Error()
 		}
-		next := Module{Data: data, Error: wire.Clean(m.Error, 200), At: now.UnixMilli()}
+		next := Module{Data: data, Error: wire.Clean(m.Error, 200),
+			At: max(now.UnixMilli(), a.Seen)} // if the clock went back, or all it sends would count as old
 		a.Modules[m.Module] = next
-		a.Seen = min(a.Seen, next.At) // if the clock went back, or all it sends would count as old
 		if m.Module == "links" && a.Usage == nil {
 			s.tally(a)
 			s.tellAgent(a)

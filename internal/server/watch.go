@@ -193,7 +193,7 @@ func (a *Agent) known(key string) bool {
 }
 
 // conditions lists what is wrong with an agent now.
-func conditions(a *Agent) (list []condition) {
+func conditions(a *Agent, now time.Time) (list []condition) {
 	add := func(key, severity string, hold time.Duration, format string, args ...any) {
 		list = append(list, condition{a.Name + "/" + key, a.Name, severity, fmt.Sprintf(format, args...), hold})
 	}
@@ -209,6 +209,9 @@ func conditions(a *Agent) (list []condition) {
 			add("offline", "critical", 10*time.Minute, "The agent on %s is stopped", a.Name)
 		}
 		return list
+	}
+	if now.Sub(a.twice) < 5*time.Minute {
+		add("twice", "warning", 0, "Two machines use the token of %s: give one its own", a.Name)
 	}
 	for name, m := range a.Modules {
 		if m.Error != "" && m.At >= a.Seen {
@@ -297,8 +300,14 @@ func (s *Server) judge() error {
 	}
 	wrong, many := map[string]condition{}, map[string]int{}
 	for _, a := range s.agents {
-		for _, c := range conditions(a) {
+		for _, c := range conditions(a, now) {
 			wrong[c.key] = c
+		}
+	}
+	for _, t := range s.targets {
+		if t.failing.why != "" {
+			key := "wardend/" + t.column
+			wrong[key] = condition{key, "", "critical", "Alerts don't get through by " + t.column + ": " + wire.Clean(t.failing.why, 200), 10 * time.Minute}
 		}
 	}
 	changed := false
@@ -322,7 +331,7 @@ func (s *Server) judge() error {
 			} else if c.severity != o.Severity || !sameText(c.text, o.Text) {
 				exec("UPDATE alerts SET severity = ?, text = ? WHERE id = ?", c.severity, c.text, o.ID)
 			}
-		case a == nil || !a.known(o.Key):
+		case o.Agent != "" && (a == nil || !a.known(o.Key)): // no agent: it is about wardend itself
 			delete(s.since, "gone "+o.Key)
 		case s.lasted("gone "+o.Key, now, time.Minute):
 			exec("UPDATE alerts SET closed = ? WHERE id = ?", now.UnixMilli(), o.ID)
@@ -370,8 +379,34 @@ func (s *Server) lasted(key string, now time.Time, hold time.Duration) bool {
 	return now.Sub(first) >= hold
 }
 
-func (s *Server) tellAlerts() {
+// failure is something wardend itself can't do.
+type failure struct {
+	why   string
+	since time.Time
+}
+
+// trouble is an alert about wardend itself. What it does by the clock only fails if its database does, and then no alert
+// can be stored: this one is made up each time. It needs s.mu.
+func (s *Server) trouble() (a Alert, ok bool) {
+	for _, f := range s.failing {
+		if s.now().Sub(f.since) >= 90*time.Second && (!ok || f.since.UnixMilli() < a.Opened) {
+			a, ok = Alert{Key: "wardend/database", Severity: "critical", Text: "wardend can't use its database: " + wire.Clean(f.why, 200), Opened: f.since.UnixMilli()}, true
+		}
+	}
+	return a, ok
+}
+
+// alertsNow is what the page shows. It needs s.mu.
+func (s *Server) alertsNow() ([]Alert, error) {
 	list, err := s.store.Alerts(50)
+	if a, ok := s.trouble(); ok {
+		list = append([]Alert{a}, list...)
+	}
+	return list, err
+}
+
+func (s *Server) tellAlerts() {
+	list, err := s.alertsNow()
 	if err != nil {
 		log.Printf("alerts: %v", err)
 		return
@@ -381,19 +416,28 @@ func (s *Server) tellAlerts() {
 
 // Run does everything that happens by the clock, until ctx ends.
 func (s *Server) Run(ctx context.Context) {
-	var lastErr = map[string]string{}
 	try := func(what string, err error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		was, had := s.failing[what]
 		if err == nil {
-			delete(lastErr, what)
-		} else if lastErr[what] != err.Error() && ctx.Err() == nil {
-			lastErr[what] = err.Error()
+			delete(s.failing, what)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if was.why != err.Error() {
 			log.Printf("%s: %v", what, err)
 		}
+		if !had {
+			was.since = s.now()
+		}
+		s.failing[what] = failure{err.Error(), was.since}
 	}
-	pushed := make(chan error, 1) // a slow notification must not hold up the rest
-	pushing := false
-	try("tidying", s.store.tidy(s.now()))
-	minute, hour := s.now().Truncate(time.Minute), s.now().Truncate(time.Hour)
+	pushed := make(chan bool, 1) // a slow notification must not hold up the rest
+	pushing, troubled := false, false
+	minute, tidied := s.now().Truncate(time.Minute), time.Time{}
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	for {
@@ -401,9 +445,8 @@ func (s *Server) Run(ctx context.Context) {
 		case <-ctx.Done():
 			try("saving", s.closeMinute(minute))
 			return
-		case err := <-pushed:
+		case <-pushed:
 			pushing = false
-			try("notifying", err)
 			continue
 		case <-tick.C:
 		}
@@ -419,13 +462,22 @@ func (s *Server) Run(ctx context.Context) {
 		try("commands", s.giveUp())
 		try("alerts", s.judge())
 		try("schedules", s.runJobs(ctx))
+		s.mu.Lock()
+		if _, now := s.trouble(); now != troubled {
+			troubled = now
+			s.tellAlerts()
+		}
+		s.mu.Unlock()
 		if !pushing {
 			pushing = true
-			go func() { pushed <- s.notify(ctx) }()
+			go func() { s.notify(ctx); pushed <- true }()
 		}
-		if h := now.Truncate(time.Hour); h != hour {
-			try("tidying", s.store.tidy(now))
-			hour = h
+		if h := now.Truncate(time.Hour); h != tidied {
+			err := s.store.tidy(now)
+			try("tidying", err)
+			if err == nil {
+				tidied = h
+			}
 		}
 	}
 }

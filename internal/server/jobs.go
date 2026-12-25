@@ -181,6 +181,15 @@ func (s *Server) runJobs(ctx context.Context) error {
 	now := s.now()
 	due := func(j Job) bool { return j.Enabled && j.Next <= now.UnixMilli() }
 	for _, j := range list {
+		// It last ran in the future: the clock was ahead, and has been set right since.
+		if j.Enabled && j.Cron != "" && j.Last > now.Add(time.Hour).UnixMilli() {
+			if next, e := nextRun(j.Cron, now); e == nil && next.UnixMilli() < j.Next {
+				if err := s.changeJobs("UPDATE jobs SET next = ?, last = ? WHERE id = ?", next.UnixMilli(), now.UnixMilli(), j.ID); err != nil && !errors.Is(err, ErrNotFound) {
+					return err
+				}
+				continue
+			}
+		}
 		if !due(j) || j.Back && slices.ContainsFunc(list, func(o Job) bool {
 			return due(o) && !o.Back && o.Name == "route" && o.Agent == j.Agent && o.Args["device"] == j.Args["device"]
 		}) { // which of the two arrived last would be chance

@@ -384,6 +384,8 @@ func (h *Helper) Serve(ctx context.Context, l net.Listener) {
 			if err := json.NewDecoder(io.LimitReader(c, 4096)).Decode(&r); err != nil {
 				return
 			}
+			ctx, done := context.WithTimeout(ctx, 15*time.Second) // less than the client waits: it must not hear "failed" of what happened
+			defer done()
 			json.NewEncoder(c).Encode(h.Handle(ctx, r))
 		}()
 	}

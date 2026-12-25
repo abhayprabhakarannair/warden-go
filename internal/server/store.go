@@ -118,7 +118,9 @@ func (s *Store) Backup(path string) error {
 		return err
 	}
 	f.Close()
-	_, err = s.db.Exec("VACUUM INTO ?", path)
+	if _, err = s.db.Exec("VACUUM INTO ?", path); err != nil {
+		os.Remove(path) // half a copy is none, and can fill the disk that the database is on
+	}
 	return err
 }
 

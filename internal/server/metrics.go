@@ -87,9 +87,13 @@ func traffic(was, now uint64) uint64 {
 	return now - was
 }
 
-// tidy rolls full hours up and drops what is too old.
+// tidy rolls full hours up and drops what is too old, but never more than the oldest day at once: a clock that is wrong
+// for a moment must not take years of history along.
 func (s *Store) tidy(now time.Time) error {
 	hour := time.Hour.Milliseconds()
+	old := func(table, column string) string {
+		return "DELETE FROM " + table + " WHERE " + column + " > 0 AND " + column + " < min(?, 86400000 + (SELECT min(" + column + ") FROM " + table + " WHERE " + column + " > 0))"
+	}
 	return s.tx(func(tx *sql.Tx) error {
 		for _, q := range []struct {
 			sql  string
@@ -98,16 +102,16 @@ func (s *Store) tidy(now time.Time) error {
 			// The last two days again each time, so an hour missed while wardend was down is made up for.
 			{"INSERT OR REPLACE INTO hours (series, t, v) SELECT series, t / ? * ?, avg(v) FROM minutes WHERE t >= ? AND t < ? GROUP BY 1, 2",
 				[]any{hour, hour, now.Add(-48 * time.Hour).Truncate(time.Hour).UnixMilli(), now.Truncate(time.Hour).UnixMilli()}},
-			{"DELETE FROM minutes WHERE t < ?", []any{now.Add(-keepMinutes).UnixMilli()}},
-			{"DELETE FROM hours WHERE t < ?", []any{now.Add(-keepHours).UnixMilli()}},
-			{"DELETE FROM events WHERE at < ?", []any{now.Add(-keepLogs).UnixMilli()}},
+			{old("minutes", "t"), []any{now.Add(-keepMinutes).UnixMilli()}},
+			{old("hours", "t"), []any{now.Add(-keepHours).UnixMilli()}},
+			{old("events", "at"), []any{now.Add(-keepLogs).UnixMilli()}},
 			{`DELETE FROM events WHERE id IN (SELECT id FROM
 				(SELECT id, row_number() OVER (PARTITION BY agent ORDER BY at DESC, id DESC) AS n FROM events
 				WHERE kind NOT IN ('agent_token_created', 'agent_removed')) WHERE n > ?)`, []any{keepEvents}},
-			{"DELETE FROM commands WHERE at < ?", []any{now.Add(-keepLogs).UnixMilli()}},
+			{old("commands", "at"), []any{now.Add(-keepLogs).UnixMilli()}},
 			// A mute is for one problem, comings and goings included, and not for the same a year later.
 			{"DELETE FROM mutes WHERE key NOT IN (SELECT key FROM alerts WHERE closed = 0 OR closed > ?)", []any{now.Add(-24 * time.Hour).UnixMilli()}},
-			{"DELETE FROM alerts WHERE closed > 0 AND closed < ?", []any{now.Add(-keepLogs).UnixMilli()}},
+			{old("alerts", "closed"), []any{now.Add(-keepLogs).UnixMilli()}},
 		} {
 			if _, err := tx.Exec(q.sql, q.args...); err != nil {
 				return err

@@ -29,7 +29,7 @@ func TestConditions(t *testing.T) {
 		a := newRig(t, Config{}).put(c.module, c.state)
 		a.Usage = map[string]int64{"one": 799, "two": 800, "three": 949, "four": 950}
 		var got []string
-		for _, x := range conditions(a) {
+		for _, x := range conditions(a, time.Now()) {
 			if kind, _, _ := strings.Cut(strings.TrimPrefix(x.key, "router/"), ":"); source[kind] != c.module {
 				t.Errorf("%s would be over as soon as %s can't be read: add it to source", kind, c.module)
 			}
@@ -111,8 +111,10 @@ func TestTidy(t *testing.T) {
 		r.store.db.Exec("INSERT INTO alerts (key, agent, severity, text, opened, closed) VALUES ('x', 'router', 'warning', 'x', ?, ?)", at, at)
 	}
 	r.store.db.Exec("INSERT INTO alerts (key, agent, severity, text, opened) VALUES ('open', 'router', 'warning', 'x', 1)")
-	if err := r.store.tidy(r.time); err != nil {
-		t.Fatal(err)
+	for range 2 { // each time the oldest day
+		if err := r.store.tidy(r.time); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// Of hours, one more is made from the minutes left.
 	for table, want := range map[string]int{"minutes": 1, "hours": 3, "events": 2, "commands": 2, "alerts": 3} {
