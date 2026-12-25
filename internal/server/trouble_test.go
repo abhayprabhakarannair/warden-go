@@ -63,7 +63,7 @@ func TestADeadChannelIsTold(t *testing.T) {
 	r.targets = []*target{
 		{column: "ntfy", send: func(_ context.Context, a Alert) error {
 			if broken == nil {
-				ntfy = append(ntfy, a.Text)
+				ntfy = append(ntfy, fmt.Sprint(a.Key, " ", a.Closed > 0))
 			}
 			return broken
 		}},
@@ -85,7 +85,7 @@ func TestADeadChannelIsTold(t *testing.T) {
 	}
 	broken = nil
 	run(15 * time.Minute)
-	if open, _ := r.store.alerts("WHERE closed = 0"); len(open) != 2 || strings.Join(ntfy, ", ") != "No internet link is online, one is down, Alerts get through by ntfy again" {
+	if open, _ := r.store.alerts("WHERE closed = 0"); len(open) != 2 || strings.Join(ntfy, ", ") != "router/internet false, router/link:one false, wardend/ntfy true" {
 		t.Fatalf("%+v, told %q", open, ntfy)
 	}
 }

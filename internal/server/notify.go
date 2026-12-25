@@ -136,7 +136,7 @@ func (s *Server) notifyOne(ctx context.Context, t *target, now time.Time) error 
 		}
 		probe := a.Key == "wardend/"+t.column
 		if probe { // it waits there like the others, and so is a sign of life once it works again
-			told, a.Closed, a.Text = 2, 0, "Alerts get through by "+t.column+" again"
+			told, a.Closed = 2, now.UnixMilli() // if it arrives, it is over
 		}
 		state := fmt.Sprint(told, a.Severity)
 		if !a.Muted && t.sent[a.ID] != state {
