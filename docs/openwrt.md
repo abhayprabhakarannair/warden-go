@@ -21,11 +21,10 @@ Written for the TP-Link ER605 v2 (OpenWrt 25.12, mipsle). Any router with mwan3 
 
        /usr/bin/warden
        /etc/init.d/warden
-       /etc/uci-defaults/60-warden
        /etc/sysctl.d/60-warden.conf
        /etc/warden/
 
-   After it, run the same line once more.
+   It doesn't keep that the service is enabled: after it, run `/etc/init.d/warden enable; /etc/init.d/warden start`.
 3. Packages: `ca-bundle`, `mwan3`, and `conntrack`, without which a moved device's open connections stall until they time out.
 4. `warden check` on the router says whether the configuration is right, `logread -e warden` how it goes.
 

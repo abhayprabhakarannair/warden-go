@@ -17,6 +17,8 @@
 
 On an immutable distribution, put the binary where `/usr/local/bin` points and relabel it if SELinux objects (`restorecon -v /usr/local/bin/warden`).
 
+To update it, only install the new binary, then `sudo systemctl restart warden`: the other lines above would empty the token.
+
 To take it off again:
 
     sudo systemctl disable --now warden

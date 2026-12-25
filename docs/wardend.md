@@ -21,7 +21,7 @@ Everything else is in `wardend -h`: users, agents, backup, and the environment v
 
 **TLS.** Agents refuse plain HTTP to another machine, and the login cookie needs HTTPS. Either put `wardend` behind a proxy that has a certificate, or set `WARDEND_TLS_CERT` and `WARDEND_TLS_KEY`; it notices when they are renewed. A proxy must pass WebSockets on `/agent` and not buffer `/api/stream`. In Caddy, `reverse_proxy 127.0.0.1:8080` does both. The container file is for such a proxy. To have the container speak HTTPS itself, publish its port on more than 127.0.0.1, take `WARDEND_BEHIND_PROXY` out, and mount the directory with certificate and key so that user 65532 can read them. If the certificate is not from a public authority, name the authority's on each agent: `"ca_file": "/etc/warden/ca.pem"`.
 
-**Time.** Billing months and schedules follow `TZ`, a name such as `Asia/Kolkata`. After changing it, or anything else in the container file, run the `daemon-reload` line above again.
+**Time.** Billing months and schedules follow `TZ`, a name such as `Asia/Kolkata`. After changing it, or anything else in `deploy/wardend/wardend.container`, run the `install` and `daemon-reload` lines above again: Podman reads the installed copy.
 
 **Alerts.** `WARDEND_NTFY` is a topic's address. Anyone who knows a topic on ntfy.sh can read it, so choose a long random name. An agent can have about 20 messages sent at once and then 4 an hour, by ntfy and by webhook alike; the last few are kept for critical alerts, and the page always shows them all.
 
