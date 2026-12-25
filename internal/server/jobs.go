@@ -190,9 +190,15 @@ func (s *Server) runJobs(ctx context.Context) error {
 				continue
 			}
 		}
-		if !due(j) || j.Back && slices.ContainsFunc(list, func(o Job) bool {
+		if !due(j) {
+			continue
+		}
+		if j.Back && slices.ContainsFunc(list, func(o Job) bool {
 			return due(o) && !o.Back && o.Name == "route" && o.Agent == j.Agent && o.Args["device"] == j.Args["device"]
-		}) { // which of the two arrived last would be chance
+		}) { // which of the two arrived last would be chance: that one ends this, if it works
+			if err := s.changeJobs("UPDATE jobs SET next = ? WHERE id = ?", now.Add(backRetry).UnixMilli(), j.ID); err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
 			continue
 		}
 		s.mu.Lock()

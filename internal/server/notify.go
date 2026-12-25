@@ -23,8 +23,9 @@ type target struct {
 	next   time.Time
 	left   map[string]*allowance // by agent
 
-	failing failure // guarded by the server's mu: why the last message didn't get through
-	trouble Alert   // the one about wardend itself that was sent there, until its end was
+	sent    map[int64]string // what got through and couldn't be marked as sent yet
+	failing failure          // guarded by the server's mu: why the last message didn't get through
+	trouble Alert            // the one about wardend itself that was sent there, until its end was
 }
 
 // allowance is how many messages about one agent may still go out. One that flaps, or that someone took over, must not
@@ -135,7 +136,11 @@ func (s *Server) notifyOne(ctx context.Context, t *target, now time.Time) error 
 		if a.Closed > 0 {
 			told = 2
 		}
-		if !a.Muted && a.Key != "wardend/"+t.column { // that it didn't work is no news there once it does
+		if a.Key == "wardend/"+t.column { // it waits there like the others, and so is a sign of life once it works again
+			told, a.Closed, a.Text = 2, 0, "Alerts get through by "+t.column+" again"
+		}
+		state := fmt.Sprint(told, a.Severity)
+		if !a.Muted && t.sent[a.ID] != state {
 			l, need := t.allowance(a.Agent, now), 1.0
 			if a.Severity != "critical" {
 				need += forCritical
@@ -157,10 +162,15 @@ func (s *Server) notifyOne(ctx context.Context, t *target, now time.Time) error 
 				continue
 			}
 			l.left--
+			if t.sent == nil {
+				t.sent = map[int64]string{}
+			}
+			t.sent[a.ID] = state
 		}
 		if _, err := s.store.db.Exec("UPDATE alerts SET "+t.column+" = ? WHERE id = ? AND severity = ?", told, a.ID, a.Severity); err != nil {
 			return err
 		}
+		delete(t.sent, a.ID)
 	}
 	return nil
 }

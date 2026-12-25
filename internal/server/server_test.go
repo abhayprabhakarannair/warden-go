@@ -670,6 +670,9 @@ func plannedRoute(t *testing.T, end time.Duration) {
 	if err := r.runJobs(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	if jobs, _ := r.store.Jobs(); slices.ContainsFunc(jobs, func(j Job) bool { return j.Next <= r.time.UnixMilli() }) {
+		t.Fatal("it goes back in the next round, if the router is slow: ", jobs)
+	}
 	for limit := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		if jobs, _ := r.store.Jobs(); len(jobs) == 0 {
 			if asked, _ := r.store.Commands(1<<60, 9); len(asked) != 1 || asked[0].Args["link"] != "two" {

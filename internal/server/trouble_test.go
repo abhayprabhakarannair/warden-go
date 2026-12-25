@@ -62,7 +62,7 @@ func TestADeadChannelIsTold(t *testing.T) {
 	r.targets = []*target{
 		{column: "ntfy", send: func(_ context.Context, a Alert) error {
 			if broken == nil {
-				ntfy = append(ntfy, a.Key)
+				ntfy = append(ntfy, a.Text)
 			}
 			return broken
 		}},
@@ -84,8 +84,28 @@ func TestADeadChannelIsTold(t *testing.T) {
 	}
 	broken = nil
 	run(15 * time.Minute)
-	if open, _ := r.store.alerts("WHERE closed = 0"); len(open) != 2 || strings.Join(ntfy, " ") != "router/internet router/link:one" {
+	if open, _ := r.store.alerts("WHERE closed = 0"); len(open) != 2 || strings.Join(ntfy, ", ") != "No internet link is online, one is down, Alerts get through by ntfy again" {
 		t.Fatalf("%+v, told %q", open, ntfy)
+	}
+}
+
+// It says once what it says, also when it can't write down that it did.
+func TestAFullDiskRepeatsNothing(t *testing.T) {
+	r := newRig(t, Config{})
+	var got []string
+	r.targets = []*target{{column: "ntfy", send: func(_ context.Context, a Alert) error { got = append(got, a.Text); return nil }}}
+	r.put("links", `{"active":"","links":[{"name":"one","status":"offline"}]}`)
+	r.wait(90 * time.Second)
+	r.store.db.Exec("CREATE TRIGGER full BEFORE UPDATE ON alerts BEGIN SELECT raise(ABORT, 'full'); END")
+	for range 20 {
+		r.time = r.time.Add(10 * time.Minute)
+		r.notify(t.Context())
+	}
+	r.store.db.Exec("DROP TRIGGER full")
+	r.time = r.time.Add(10 * time.Minute)
+	r.notify(t.Context())
+	if list, _ := r.store.alerts("WHERE ntfy = 1"); len(got) != 1 || len(list) != 1 {
+		t.Fatalf("told %q, marked %+v", got, list)
 	}
 }
 
