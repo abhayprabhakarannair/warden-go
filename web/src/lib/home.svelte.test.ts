@@ -58,6 +58,12 @@ test('notices a connection that died without a word', () => {
   expect([home.live, home.checking]).toEqual([false, true]);
   streams[2]!.onerror!();
   expect([home.live, home.checking]).toEqual([false, false]);
+  streams[2]!.say('hello', hello());
+  vi.setSystemTime(Date.now() + 60_000);
+  home.tick();
+  vi.setSystemTime(Date.now() + 4000); // not a word, not even an error
+  home.tick();
+  expect([home.live, home.checking]).toEqual([false, false]);
 });
 
 test('keeps the older rows someone loaded over a reconnect, unless there is a gap', () => {

@@ -21,7 +21,7 @@ Everything else is in `wardend -h`: users, agents, backup, and the environment v
 
 **Time.** Set `TZ`: billing months and schedules follow it.
 
-**Alerts.** `WARDEND_NTFY` is a topic's address. Anyone who knows a topic on ntfy.sh can read it, so choose a long random name.
+**Alerts.** `WARDEND_NTFY` is a topic's address. Anyone who knows a topic on ntfy.sh can read it, so choose a long random name. An agent can have about 20 messages sent at once and then 4 an hour, by ntfy and by webhook alike; the last few are kept for critical alerts, and the page always shows them all.
 
 **Backup.** `wardend backup <file>` copies the database while it runs. The file lists every device on the LAN: keep it private. In the container, write it to `/data` and copy it out:
 

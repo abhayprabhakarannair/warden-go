@@ -78,6 +78,10 @@ func TestLinkQuality(t *testing.T) {
 	if s := poll(10, 0, 20); s.LossPct != nil {
 		t.Fatal("judged after 10 pings")
 	}
+	if s := poll(20, 12, 20); s.Degraded {
+		t.Fatalf("two lost of 30 are chance: %+v", s)
+	}
+	poll(180, 0, 20)
 	if s := poll(60, 0, 20); *s.LossPct != 0 || *s.LatencyMS != 20 || s.Degraded {
 		t.Fatalf("%+v", s)
 	}

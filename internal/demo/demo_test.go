@@ -230,6 +230,7 @@ func TestPower(t *testing.T) {
 	e := start(t)
 	pc := func() server.Agent { return e.agent("desktop") }
 	e.until("the PC is online", func() bool { return pc().Online && pc().Modules["ups"].At > 0 })
+	e.until("the router is online", func() bool { return e.agent("router").Online })
 	if c := e.do("desktop", "shutdown", nil); c.Status != server.OK {
 		t.Fatalf("%+v", c)
 	}

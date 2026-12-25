@@ -322,6 +322,12 @@ func TestOneAgentCantFloodThePhone(t *testing.T) {
 	if last := got[len(got)-1]; last != "pc is not answering" {
 		t.Fatal(last)
 	}
+	r.wait(3 * time.Hour)
+	got = nil
+	flap(200)
+	if !slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, "Too many alerts about router") }) {
+		t.Fatalf("nobody is told that alerts are held back again: %q", got)
+	}
 	target := &target{}
 	sent := 0
 	for i := range 24 * 60 {
@@ -614,6 +620,12 @@ func TestRefusals(t *testing.T) {
 			t.Errorf("%s: %d %s", c.body, code, body)
 		}
 	}
+	// Only the server itself plans what is tried until it works.
+	r.agents["router"].Commands = []wire.CmdSpec{{Name: "shutdown"}}
+	r.call("POST", "/api/jobs", `{"agent":"router","name":"shutdown","cron":"0 1 * * *","back":true}`, func(q *http.Request) { q.SetBasicAuth("ann", pw) })
+	if jobs, _ := r.store.Jobs(); len(jobs) != 1 || jobs[0].Back {
+		t.Errorf("%+v", jobs)
+	}
 	if err := post(t.Context(), "http://127.0.0.1:1/secret", nil, nil); err == nil || strings.Contains(err.Error(), "secret") {
 		t.Errorf("a webhook's secret address gets into the log: %v", err)
 	}
@@ -745,6 +757,31 @@ func TestWhatAnAgentCanSay(t *testing.T) {
 	}
 }
 
+func TestWhoMayConnect(t *testing.T) {
+	r := newRig(t, Config{})
+	r.connect("pi", nil)
+	arrivals := 0
+	for r.arrival("pi") == 0 {
+		if arrivals++; arrivals > burst {
+			t.Fatal("an agent may reconnect as often as it likes")
+		}
+	}
+	r.agents["pi"].budget = arrivalCost - pace/5 // a fifth of a second short
+	if start := time.Now(); r.connect("pi", nil) == nil || time.Since(start) < 200*time.Millisecond {
+		t.Fatal("it was let in at once")
+	}
+	c, _, err := websocket.Dial(t.Context(), r.srv.URL+wire.Path, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + r.token}}, Subprotocols: []string{wire.Protocol}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	wire.Send(t.Context(), c, wire.Message{Type: wire.Hello, Session: "s", Commands: []wire.CmdSpec{{Name: "x"}, {Name: "x "}}})
+	if _, err := wire.Read(t.Context(), c); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+		t.Fatal("the same command twice breaks the page: ", err)
+	}
+}
+
 func TestBounds(t *testing.T) {
 	r := newRig(t, Config{})
 	a := r.put("system", `{}`)
@@ -767,13 +804,23 @@ func TestBounds(t *testing.T) {
 	if n != maxSeries {
 		t.Fatalf("%d series", n)
 	}
+	counts := map[countKey]count{}
+	for i := range maxLinks + 10 {
+		counts[countKey{"router", strings.Repeat("l", i+1)}] = count{device: "a"}
+	}
+	r.store.saveMinute(r.time, nil, counts)
+	r.store.db.QueryRow("SELECT count(*) FROM counters").Scan(&n)
+	if n != maxLinks {
+		t.Fatalf("%d links", n)
+	}
+	r.store.db.Exec("INSERT INTO events (agent, at, kind, data) VALUES ('router', ?, 'agent_token_created', '{}')", r.time.UnixMilli())
 	r.store.db.Exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?) INSERT INTO events (agent, at, kind, data) SELECT 'router', ? + i, 'x', '{}' FROM n",
 		keepEvents+10, r.time.UnixMilli())
 	if err := r.store.tidy(r.time); err != nil {
 		t.Fatal(err)
 	}
 	r.store.db.QueryRow("SELECT count(*) FROM events").Scan(&n)
-	if n != keepEvents {
+	if n != keepEvents+1 { // who made its token stays, whatever the agent floods us with
 		t.Fatalf("%d events", n)
 	}
 }

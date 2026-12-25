@@ -195,6 +195,7 @@ test.describe('a made-up home', () => {
     alerts: [{ id: 1, key: 'nas/mem', agent: 'nas', severity: 'warning', text: 'nas has little memory left', opened: now, closed: 0, muted: false }],
   };
   let asked: [string, string, unknown][];
+  const update = (page: Page, more: Partial<Hello>) => page.evaluate(m => (window as unknown as { update(m: object): void }).update(m), more);
 
   test.beforeEach(async ({ page }) => {
     asked = [];
@@ -206,7 +207,7 @@ test.describe('a made-up home', () => {
           super();
           const say = (h: object) => this.dispatchEvent(new MessageEvent('hello', { data: JSON.stringify(h) }));
           setTimeout(() => say(hello));
-          Object.assign(window, { update: () => say({ ...hello, version: '2' }) });
+          Object.assign(window, { source: this, update: (more: object) => say({ ...hello, ...more }) });
         }
         close() {}
       } as never;
@@ -273,6 +274,31 @@ test.describe('a made-up home', () => {
 
   test('reloads for a new version', async ({ page }) => {
     await expect(page.getByRole('heading', { name: 'Machines' })).toBeVisible();
-    await Promise.all([page.waitForEvent('load'), page.evaluate(() => (window as unknown as { update(): void }).update())]);
+    await Promise.all([page.waitForEvent('load'), update(page, { version: '2' })]);
+  });
+
+  test('an impatient tap on Waking does not put the PC back to sleep', async ({ page }) => {
+    const waker = agent('router', { commands: [{ name: 'wake', args: [{ name: 'machine' }] }], modules: { wake: { data: { machines: [{ name: 'pc', power: 'waking', since: now }] }, at: now } } });
+    await expect(page.getByRole('button', { name: 'Sleep pc' })).toBeVisible();
+    await update(page, { agents: [agent('pc', { online: false, reason: 'suspend' }), waker] });
+    await page.getByRole('button', { name: 'Wake pc' }).click({ force: true });
+    await update(page, { agents: [home.agents[1]!, waker] });
+    await page.getByRole('button', { name: 'Sleep pc' }).click();
+    await page.waitForTimeout(1100);
+    expect(asked).toEqual([]);
+    await page.getByRole('button', { name: 'Sleep pc' }).click();
+    await expect.poll(() => asked).toEqual([['POST', '/api/agents/pc/commands', { name: 'suspend', args: {} }]]);
+  });
+
+  test('checks before it says that nobody answers', async ({ page }) => {
+    await page.clock.install();
+    await page.goto('/#now');
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'Machines' })).toBeVisible();
+    await page.evaluate(() => { window.EventSource = class extends EventTarget { static CLOSED = 2; readyState = 1; close() {} } as never; });
+    await page.clock.runFor(46_000);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Checking…');
+    await page.clock.runFor(5000);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('No connection to the control plane');
   });
 });

@@ -42,7 +42,7 @@ environment:
   WARDEND_TLS_CERT, _KEY  certificate and key files; reread when they change
   WARDEND_BEHIND_PROXY    1 allows plain HTTP on other addresses than this machine's, for a proxy that adds TLS
   WARDEND_NTFY            ntfy topic address for alerts; WARDEND_NTFY_TOKEN_FILE its token, if it needs one
-  WARDEND_WEBHOOK_FILE    file holding an address that gets every alert as JSON
+  WARDEND_WEBHOOK_FILE    file holding an address that gets alerts as JSON
   TZ                      time zone of schedules and billing months, such as Asia/Kolkata`
 
 func main() {
