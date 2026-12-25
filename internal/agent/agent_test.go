@@ -4,13 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/abhayprabhakarannair/warden-go/internal/house"
 	"github.com/abhayprabhakarannair/warden-go/internal/wire"
+	"github.com/coder/websocket"
 )
 
 type fake struct {
@@ -110,6 +114,67 @@ func TestLateShutdownIsRefused(t *testing.T) {
 	if f.ran != 1 {
 		t.Fatal("refused a harmless command")
 	}
+}
+
+// What happened while cut off arrives with the time it happened, by the machine's uptime: its clock may be wrong.
+func TestAge(t *testing.T) {
+	a, f := newFake(t)
+	a.Emit("x", nil)
+	f.uptime(time.Hour + 90*time.Second)
+	got := make(chan wire.Message, 9)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{wire.Protocol}})
+		for err == nil {
+			var m wire.Message
+			if m, err = wire.Read(r.Context(), c); err == nil {
+				got <- m
+			}
+		}
+	}))
+	defer s.Close()
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	go a.Connect(ctx, Server{URL: s.URL, Token: "x"})
+	for {
+		select {
+		case m := <-got:
+			if m.Type == wire.Event {
+				if m.Age != 90_000 {
+					t.Fatal(m.Age)
+				}
+				return
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("no event")
+		}
+	}
+}
+
+// After its goodbye a machine stays away until it has slept, or for ten seconds if it doesn't.
+func TestGoodbyeSettles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := New("test", house.Real())
+		took := func(wake time.Duration) time.Duration {
+			a.mu.Lock()
+			a.bye = wire.ByeOff
+			a.mu.Unlock()
+			if wake > 0 {
+				time.AfterFunc(wake, func() { a.Leave("") })
+			}
+			began := time.Now()
+			a.settle(t.Context())
+			if a.bye != "" {
+				t.Fatal("still leaving")
+			}
+			return time.Since(began)
+		}
+		if d := took(3 * time.Second); d != 3*time.Second {
+			t.Fatal(d)
+		}
+		if d := took(0); d != 10*time.Second {
+			t.Fatal(d)
+		}
+	})
 }
 
 func TestOutboxKeepsUntilAcked(t *testing.T) {

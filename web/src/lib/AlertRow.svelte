@@ -12,7 +12,7 @@
   <Icon name={a.closed ? 'good' : a.severity === 'critical' ? 'bad' : 'warn'} />
   <span>
     <b>{a.text}</b>
-    <span class="muted">{a.closed ? `${at(a.opened, home.now)}, lasted ${duration(a.closed - a.opened)}` : `for ${duration(home.now - a.opened)}${a.muted ? ', muted' : ''}`}</span>
+    <span class="muted">{a.closed ? `${at(a.opened, home.now)}, lasted ${duration(a.closed - a.opened)}` : `for ${duration(home.now - a.opened)}${a.muted ? ', muted until it has been over for a day' : ''}`}</span>
   </span>
   {#if home.admin && !a.closed}
     <button class="link" aria-label="{a.muted ? 'Unmute' : 'Mute'}: {a.text}" onclick={mute}>{a.muted ? 'Unmute' : 'Mute'}</button>

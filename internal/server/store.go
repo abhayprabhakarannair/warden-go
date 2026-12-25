@@ -328,7 +328,7 @@ func (s *Store) newSession(user string, now time.Time) (string, error) {
 	if _, err := s.db.Exec("DELETE FROM sessions WHERE seen < ?", now.Add(-sessionLife).UnixMilli()); err != nil {
 		return "", err
 	}
-	_, err := s.db.Exec("INSERT INTO sessions VALUES (?, ?, ?)", digest(cookie), user, now.UnixMilli())
+	_, err := s.db.Exec("INSERT INTO sessions (secret, user, seen) VALUES (?, ?, ?)", digest(cookie), user, now.UnixMilli())
 	return cookie, err
 }
 

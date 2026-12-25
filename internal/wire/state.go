@@ -65,7 +65,7 @@ type (
 		IP       string `json:"ip"`
 		Name     string `json:"name,omitempty"`
 		Reserved bool   `json:"reserved,omitempty"`
-		Link     string `json:"link,omitempty"` // wifi, wired; empty when the access point can't be asked
+		Medium   string `json:"medium,omitempty"` // wifi, wired; empty when the access point can't be asked
 		Band     string `json:"band,omitempty"`
 		Signal   int    `json:"signal,omitempty"` // dBm
 	}

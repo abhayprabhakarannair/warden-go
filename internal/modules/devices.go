@@ -124,13 +124,13 @@ func (d *Devices) Poll(ctx context.Context) (any, error) {
 			s, wifi := stations[mac]
 			switch {
 			case wifi:
-				dev.Link, dev.Band, dev.Signal = "wifi", s.band, s.signal
-			case old.dev.Link == "wifi":
+				dev.Medium, dev.Band, dev.Signal = "wifi", s.band, s.signal
+			case old.dev.Medium == "wifi":
 				continue // a phone that left, though the kernel takes a while to notice
 			case n.stale:
-				dev.Link = old.dev.Link // "" if it wasn't there before: could be a phone that left, too
+				dev.Medium = old.dev.Medium // "" if it wasn't there before: could be a phone that left, too
 			default:
-				dev.Link = "wired"
+				dev.Medium = "wired"
 			}
 		}
 		d.known[mac] = seen{dev, now}

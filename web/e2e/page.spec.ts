@@ -103,6 +103,8 @@ test('plans a command', async ({ page }) => {
   await expect(section.getByText('Weekdays at')).toContainText('<b>night</b>');
   await section.getByRole('button', { name: 'Pause: put desktop to sleep' }).click();
   await expect(section.getByText('paused')).toBeVisible();
+  await section.getByRole('button', { name: 'Resume: put desktop to sleep' }).click();
+  await expect(section.getByText('paused')).toHaveCount(0);
   await section.getByRole('button', { name: 'Delete: put desktop to sleep' }).click();
   await dialog.getByRole('button', { name: 'Delete' }).click();
   await expect(section.getByText('Weekdays at')).toHaveCount(0);
@@ -233,6 +235,10 @@ test.describe('a made-up home', () => {
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('router is not answering. 1 other problem');
     await page.getByRole('button', { name: 'Mute: nas has little memory left' }).click();
     await expect.poll(() => asked).toEqual([['POST', '/api/mutes', { key: 'nas/mem', muted: true }]]);
+    asked = [];
+    await update(page, { alerts: [{ ...home.alerts[0]!, muted: true }] });
+    await page.getByRole('button', { name: 'Unmute: nas has little memory left' }).click();
+    await expect.poll(() => asked).toEqual([['POST', '/api/mutes', { key: 'nas/mem', muted: false }]]);
   });
 
   test('sends the power command that was pressed, after asking', async ({ page }) => {

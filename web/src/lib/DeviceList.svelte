@@ -22,7 +22,7 @@
 
   function where(d: Placed) {
     if (d.away) return 'away';
-    if (d.link !== 'wifi') return d.link;
+    if (d.medium !== 'wifi') return d.medium;
     return [`Wi-Fi ${d.band ?? ''}`.trim(), d.signal && (d.signal >= -60 ? 'strong' : d.signal >= -72 ? 'fair' : 'weak')].filter(Boolean).join(', ');
   }
 </script>

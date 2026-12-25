@@ -25,6 +25,8 @@ Everything else is in `wardend -h`: users, agents, backup, and the environment v
 
 **Alerts.** `WARDEND_NTFY` is a topic's address. Anyone who knows a topic on ntfy.sh can read it, so choose a long random name. An agent can have about 20 messages sent at once and then 4 an hour, by ntfy and by webhook alike; the last few are kept for critical alerts, and the page always shows them all.
 
+**Updating.** Agents and `wardend` may be updated in any order: each ignores what it doesn't know. An older `wardend` refuses a newer one's database, so make a backup first.
+
 **Backup.** `wardend backup <file>` copies the database while it runs. The file lists every device on the LAN: keep it private. In the container, write it to `/data` and copy it out:
 
     podman exec systemd-wardend /wardend backup /data/copy.db

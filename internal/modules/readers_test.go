@@ -269,7 +269,7 @@ func TestPhones(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, x := range out.(wire.Devices).Devices {
-			s += strings.TrimSpace(x.IP+" "+x.Link+" "+x.Band) + ", "
+			s += strings.TrimSpace(x.IP+" "+x.Medium+" "+x.Band) + ", "
 		}
 		return s
 	}

@@ -124,18 +124,18 @@ func past(path string) error {
 	id := 0
 	add := func(agent, metric string, f func(t time.Time) (float64, bool)) {
 		id++
-		if _, e := tx.Exec("INSERT INTO series VALUES (?, ?, ?)", id, agent, metric); e != nil {
+		if _, e := tx.Exec("INSERT INTO series (id, agent, metric) VALUES (?, ?, ?)", id, agent, metric); e != nil {
 			err = e
 			return
 		}
 		for t := now.Add(-48 * time.Hour); t.Before(now); t = t.Add(time.Minute) {
 			if v, ok := f(t); ok {
-				tx.Exec("INSERT INTO minutes VALUES (?, ?, ?)", id, t.UnixMilli(), v)
+				tx.Exec("INSERT INTO minutes (series, t, v) VALUES (?, ?, ?)", id, t.UnixMilli(), v)
 			}
 		}
 		for t := now.Add(-30 * 24 * time.Hour).Truncate(time.Hour); t.Before(now.Truncate(time.Hour)); t = t.Add(time.Hour) {
 			if v, ok := f(t); ok {
-				tx.Exec("INSERT INTO hours VALUES (?, ?, ?)", id, t.UnixMilli(), v)
+				tx.Exec("INSERT INTO hours (series, t, v) VALUES (?, ?, ?)", id, t.UnixMilli(), v)
 			}
 		}
 	}
@@ -169,7 +169,7 @@ func past(path string) error {
 		for d := range 31 {
 			day := now.AddDate(0, 0, d-30)
 			gb := l.rx / 8 * 86400 * 0.3 * (0.7 + 0.6*rand.Float64())
-			tx.Exec("INSERT INTO usage VALUES ('router', ?, ?, ?, ?)", l.name, day.Format(time.DateOnly), int64(gb), int64(gb/9))
+			tx.Exec("INSERT INTO usage (agent, link, day, rx, tx) VALUES ('router', ?, ?, ?, ?)", l.name, day.Format(time.DateOnly), int64(gb), int64(gb/9))
 		}
 	}
 	always := func(f func(time.Time) float64) func(time.Time) (float64, bool) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -94,11 +96,16 @@ func (r *rig) expect(open string) {
 
 func TestAlerts(t *testing.T) {
 	var got []string
+	urgent := map[string]string{}
 	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = append(got, r.Header.Get("Title"))
+		urgent[r.Header.Get("Title")] = r.Header.Get("Priority")
+		if r.Header.Get("Authorization") != "Bearer tk" {
+			t.Error("ntfy didn't get its token")
+		}
 	}))
 	defer hook.Close()
-	r := newRig(t, Config{Ntfy: hook.URL})
+	r := newRig(t, Config{Ntfy: hook.URL, NtfyTok: "tk"})
 	links := func(one, two string) {
 		active := ""
 		if one == "online" {
@@ -147,6 +154,12 @@ func TestAlerts(t *testing.T) {
 	}
 	if len(got) != 4 || !strings.HasPrefix(got[0], "Over: one is down") {
 		t.Fatalf("told %q", got)
+	}
+	r.put("links", `{"active":"","links":[{"name":"one","status":"offline"}]}`)
+	r.wait(3 * time.Minute)
+	r.notify(t.Context())
+	if urgent["No internet link is online"] != "high" || urgent["one is down"] != "default" {
+		t.Fatal(urgent)
 	}
 }
 
@@ -632,6 +645,111 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
+// What is planned for later wins over the end of what was asked for before.
+func TestAPlannedRouteEndsATimedOne(t *testing.T) {
+	r := newRig(t, Config{})
+	c := r.connect("pi", []wire.CmdSpec{{Name: "route", Args: []wire.ArgSpec{{Name: "device"}, {Name: "link", Options: []string{"auto", "two"}}}}})
+	go func() {
+		for seq := uint64(1); ; {
+			m, err := wire.Read(t.Context(), c)
+			if err != nil {
+				return
+			}
+			if m.Type == wire.Command {
+				wire.Send(t.Context(), c, wire.Message{Type: wire.Result, Seq: seq, ID: m.ID})
+				seq++
+			}
+		}
+	}()
+	args := func(link string) map[string]string { return map[string]string{"device": "192.0.2.5", "link": link} }
+	r.store.addJob(Job{Agent: "pi", Name: "route", Args: args("auto"), Next: r.time.Add(time.Hour).UnixMilli(), Back: true})
+	r.store.addJob(Job{Agent: "pi", Name: "route", Args: args("two"), Next: r.time.UnixMilli()})
+	if err := r.runJobs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if jobs, _ := r.store.Jobs(); len(jobs) == 0 {
+			return
+		} else if time.Now().After(end) {
+			t.Fatalf("%+v", jobs)
+		}
+	}
+}
+
+func TestAMuteEnds(t *testing.T) {
+	r := newRig(t, Config{})
+	a := r.agents["router"]
+	muted := func() bool {
+		t.Helper()
+		if err := r.store.tidy(r.time); err != nil {
+			t.Fatal(err)
+		}
+		list, _ := r.store.Alerts(1)
+		return list[0].Muted
+	}
+	a.Reason = "lost"
+	r.wait(3 * time.Minute)
+	r.mute("router/offline", "ann", true)
+	r.time = r.time.Add(48 * time.Hour)
+	if !muted() {
+		t.Fatal("it is still going on")
+	}
+	r.put("system", `{}`)
+	r.wait(5 * time.Minute)
+	r.time = r.time.Add(23 * time.Hour)
+	if !muted() {
+		t.Fatal("it may well come back today")
+	}
+	r.time = r.time.Add(time.Hour)
+	if muted() {
+		t.Fatal("muted for ever")
+	}
+}
+
+func TestReadings(t *testing.T) {
+	r := newRig(t, Config{})
+	r.put("system", `{"load":[1,2,3],"mem_pct":4,"disks":[{"mount":"/","used_pct":5}]}`)
+	r.put("links", `{"active":"one","links":[{"name":"one","status":"online","loss_pct":6,"latency_ms":7,"rx_bps":8,"tx_bps":9},{"name":"two","status":"offline"}]}`)
+	r.put("devices", `{"devices":[{"ip":"192.0.2.5"}]}`)
+	r.put("sensors", `{"temps":[{"chip":"cpu","c":10},{"chip":"cpu","c":11}]}`)
+	r.put("ups", `{"status":"mains","charge_pct":12,"load_pct":13}`)
+	r.measure()
+	got := map[string]float64{}
+	for k, m := range r.means {
+		got[k.metric] = m.sum / float64(m.n)
+	}
+	want := map[string]float64{"online": 1, "load": 1, "mem": 4, "disk:/": 5, "up:one": 1, "up:two": 0, "loss:one": 6, "latency:one": 7,
+		"rx:one": 8, "tx:one": 9, "devices": 1, "temp:cpu": 11, "ups_charge": 12, "ups_load": 13}
+	if !maps.Equal(got, want) {
+		t.Fatalf("got %v\nwant %v", got, want)
+	}
+}
+
+func TestRemovingAnAgent(t *testing.T) {
+	r := newRig(t, Config{})
+	r.store.AddAgent("pi")
+	for _, agent := range []string{"router", "pi"} {
+		r.store.addJob(Job{Agent: agent, Name: "x", Next: 1})
+		r.store.saveMinute(r.time, map[seriesKey]mean{{agent, "load"}: {1, 1}}, map[countKey]count{{agent, "one"}: {device: "a", rx: 1}})
+		r.store.saveMinute(r.time, nil, map[countKey]count{{agent, "one"}: {device: "a", rx: 2}})
+		r.store.db.Exec("INSERT INTO alerts (key, agent, severity, text, opened) VALUES (?1 || '/x', ?1, 'warning', '', 1)", agent)
+	}
+	if err := r.store.RemoveAgent("router"); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"agents WHERE name", "jobs WHERE agent", "series WHERE agent", "minutes JOIN series ON series = id WHERE agent", "counters WHERE agent", "usage WHERE agent", "alerts WHERE agent"} {
+		for agent, want := range map[string]int{"router": 0, "pi": 1} {
+			n := -1
+			if r.store.db.QueryRow("SELECT count(*) FROM "+table+" = ?", agent).Scan(&n); n != want {
+				t.Errorf("%s = %s: %d", table, agent, n)
+			}
+		}
+	}
+	if n := -1; r.store.db.QueryRow("SELECT count(*) FROM minutes").Scan(&n) != nil || n != 1 {
+		t.Error(n, " minutes left")
+	}
+}
+
 func TestARedirectIsNoDelivery(t *testing.T) {
 	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
@@ -676,6 +794,29 @@ func TestTheWayBackSurvivesSilence(t *testing.T) {
 	}
 	if jobs, _ := r.store.Jobs(); len(jobs) != 1 {
 		t.Fatal("nobody knows whether it went back, and nothing will try again")
+	}
+	// Moved for longer: it may have happened, and only the new end counts.
+	soon, stop = context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer stop()
+	r.Route(soon, "pi", "192.0.2.5", "two", "me", 2*time.Hour)
+	if jobs, _ := r.store.Jobs(); len(jobs) != 1 || jobs[0].Next != r.time.Add(2*time.Hour).UnixMilli() {
+		t.Fatalf("%+v", jobs)
+	}
+	// Nor does it stay when the connection breaks on the way.
+	broken, _, err := websocket.Dial(t.Context(), r.srv.URL+wire.Path, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + r.token}}, Subprotocols: []string{wire.Protocol}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken.CloseNow()
+	r.mu.Lock()
+	r.agents["pi"].conn = broken
+	r.mu.Unlock()
+	if log, err := r.Route(t.Context(), "pi", "192.0.2.5", "two", "me", time.Hour); err != nil || log.Status != Lost {
+		t.Fatal(log, err)
+	}
+	if jobs, _ := r.store.Jobs(); len(jobs) != 1 || jobs[0].Next != r.time.Add(time.Hour).UnixMilli() {
+		t.Fatalf("%+v", jobs)
 	}
 }
 
@@ -744,6 +885,7 @@ func TestTheWayBack(t *testing.T) {
 		return n
 	}
 	for range 3 {
+		r.store.db.Exec("UPDATE jobs SET result = ''")
 		if err := r.runJobs(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -956,6 +1098,35 @@ func TestAccess(t *testing.T) {
 		}
 	}
 }
+
+func TestTheStreamEndsWithTheRole(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, Config{})
+		pw, _ := r.store.AddUser("ann", Admin)
+		q := httptest.NewRequestWithContext(t.Context(), "GET", "/api/stream", nil)
+		q.SetBasicAuth("ann", pw)
+		ended := make(chan bool)
+		go func() {
+			r.h.ServeHTTP(deadlines{httptest.NewRecorder()}, q)
+			close(ended)
+		}()
+		select {
+		case <-ended:
+			t.Fatal("ended by itself")
+		case <-time.After(time.Minute):
+		}
+		r.store.db.Exec("UPDATE users SET role = ?", Viewer)
+		select {
+		case <-ended:
+		case <-time.After(20 * time.Second):
+			t.Fatal("the page still shows buttons that can't work")
+		}
+	})
+}
+
+type deadlines struct{ *httptest.ResponseRecorder }
+
+func (deadlines) SetWriteDeadline(time.Time) error { return nil }
 
 func TestSession(t *testing.T) {
 	r := newRig(t, Config{})

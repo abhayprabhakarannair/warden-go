@@ -35,7 +35,7 @@ Agents dial out over one WebSocket, so nothing listens on the router or the PC. 
 
 ## Work on it
 
-`./check.sh` runs every check. It needs Go, Node 26, a C compiler (for Go's race detector) and a Chromium for the browser tests: `npx --prefix web playwright install chromium` gets one. `./build.sh` puts the binaries in `dist/`; Vite builds the page and Go puts it into `wardend`.
+`./check.sh` runs the checks; CI adds the container build, shellcheck and a search for secrets. It needs Go, Node 26, a C compiler (for Go's race detector) and a Chromium for the browser tests: `npx --prefix web playwright install chromium` gets one. `./build.sh` puts the binaries in `dist/`; Vite builds the page and Go puts it into `wardend`.
 
 | | |
 | --- | --- |

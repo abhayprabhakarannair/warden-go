@@ -211,7 +211,14 @@ func (s *Server) runJobs(ctx context.Context) error {
 			continue
 		}
 		go func() {
-			c, err := s.Do(ctx, j.Agent, j.Name, j.Args, j.By+" (schedule)", 30*time.Second)
+			by := j.By + " (schedule)"
+			var c CommandLog
+			var err error
+			if j.Name == "route" && !j.Back { // ends a timed one, as it does when someone asks for it
+				c, err = s.Route(ctx, j.Agent, j.Args["device"], j.Args["link"], by, 0)
+			} else {
+				c, err = s.Do(ctx, j.Agent, j.Name, j.Args, by, 30*time.Second)
+			}
 			switch {
 			case err != nil:
 				s.jobDone(j, Failed, err.Error())

@@ -5,10 +5,10 @@ export interface Disk { mount: string; used_pct: number; bytes: number }
 export interface Links { active: string; links: Link[]; prefer?: Record<string, string>; routes?: Record<string, Route>; can_route?: boolean }
 export interface Link {
   name: string; status: string; degraded?: boolean; loss_pct?: number; latency_ms?: number;
-  rx_bps?: number; tx_bps?: number; cap_bytes?: number; cycle_day?: number;
+  rx_bps?: number; tx_bps?: number; device?: string; rx_bytes?: number; tx_bytes?: number; cap_bytes?: number; cycle_day?: number;
 }
 export interface Route { link: string; active: boolean }
-export interface Device { ip: string; name?: string; reserved?: boolean; link?: string; band?: string; signal?: number }
+export interface Device { ip: string; name?: string; reserved?: boolean; medium?: string; band?: string; signal?: number }
 export interface Machine { name: string; power: string; since: number }
 export interface UPS { status: string; charge_pct?: number; runtime_min?: number; load_pct?: number; watts?: number }
 

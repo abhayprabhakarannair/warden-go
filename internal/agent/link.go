@@ -80,7 +80,7 @@ func (a *Agent) Connect(ctx context.Context, s Server) error {
 	wait, lastErr := time.Second, ""
 	for {
 		began := time.Now()
-		err := a.session1(ctx, target, opts)
+		err := a.once(ctx, target, opts)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -123,8 +123,8 @@ func (a *Agent) settle(ctx context.Context) {
 	}
 }
 
-// session1 is one connection, from dial to loss.
-func (a *Agent) session1(ctx context.Context, target string, opts *websocket.DialOptions) error {
+// once is one connection, from dial to loss.
+func (a *Agent) once(ctx context.Context, target string, opts *websocket.DialOptions) error {
 	dialCtx, cancelDial := context.WithTimeout(ctx, 30*time.Second)
 	defer cancelDial()
 	c, resp, err := websocket.Dial(dialCtx, target, opts)

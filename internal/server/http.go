@@ -200,7 +200,7 @@ func (s *Server) mute(key, by string, on bool) error {
 	}
 	query, args := "DELETE FROM mutes WHERE key = ?", []any{key}
 	if on {
-		query, args = "INSERT OR IGNORE INTO mutes VALUES (?, ?, ?)", []any{key, by, s.now().UnixMilli()}
+		query, args = "INSERT OR IGNORE INTO mutes (key, by, at) VALUES (?, ?, ?)", []any{key, by, s.now().UnixMilli()}
 	}
 	if _, err := s.store.db.Exec(query, args...); err != nil {
 		return err

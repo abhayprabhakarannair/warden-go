@@ -36,7 +36,7 @@ const (
 	minSamples   = 20
 	minLost      = 3 // enough to go by, however few the samples; fewer never make a link bad
 	deadRun      = 3
-	badLoss      = 5.0 // %
+	badLoss      = 5.0 // %; this and badLatency also in web/src/lib/logic.ts
 	goodLoss     = 2.0
 	badLatency   = 300 // ms
 	goodLatency  = 200

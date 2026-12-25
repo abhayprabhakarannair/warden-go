@@ -46,7 +46,7 @@ func (s *Store) saveMinute(now time.Time, means map[seriesKey]mean, counts map[c
 				ON CONFLICT DO UPDATE SET metric = metric RETURNING id`, k.agent, k.metric).Scan(&id); err != nil {
 				return err
 			}
-			if _, err := tx.Exec("INSERT OR REPLACE INTO minutes VALUES (?, ?, ?)", id, t, m.sum/float64(m.n)); err != nil {
+			if _, err := tx.Exec("INSERT OR REPLACE INTO minutes (series, t, v) VALUES (?, ?, ?)", id, t, m.sum/float64(m.n)); err != nil {
 				return err
 			}
 		}
@@ -62,14 +62,14 @@ func (s *Store) saveMinute(now time.Time, means map[seriesKey]mean, counts map[c
 			if err != nil && err != sql.ErrNoRows {
 				return err
 			}
-			if _, e := tx.Exec("INSERT OR REPLACE INTO counters VALUES (?, ?, ?, ?, ?)", k.agent, k.link, c.device, int64(c.rx), int64(c.tx)); e != nil {
+			if _, e := tx.Exec("INSERT OR REPLACE INTO counters (agent, link, device, rx, tx) VALUES (?, ?, ?, ?, ?)", k.agent, k.link, c.device, int64(c.rx), int64(c.tx)); e != nil {
 				return e
 			}
 			down, up := traffic(was.rx, c.rx), traffic(was.tx, c.tx)
 			if err == sql.ErrNoRows || was.device != c.device || down+up == 0 { // the first count is a starting point, not traffic
 				continue
 			}
-			if _, err := tx.Exec(`INSERT INTO usage VALUES (?, ?, ?, ?, ?)
+			if _, err := tx.Exec(`INSERT INTO usage (agent, link, day, rx, tx) VALUES (?, ?, ?, ?, ?)
 				ON CONFLICT DO UPDATE SET rx = rx + excluded.rx, tx = tx + excluded.tx`,
 				k.agent, k.link, now.Format(time.DateOnly), int64(down), int64(up)); err != nil {
 				return err
@@ -96,7 +96,7 @@ func (s *Store) tidy(now time.Time) error {
 			args []any
 		}{
 			// The last two days again each time, so an hour missed while wardend was down is made up for.
-			{"INSERT OR REPLACE INTO hours SELECT series, t / ? * ?, avg(v) FROM minutes WHERE t >= ? AND t < ? GROUP BY 1, 2",
+			{"INSERT OR REPLACE INTO hours (series, t, v) SELECT series, t / ? * ?, avg(v) FROM minutes WHERE t >= ? AND t < ? GROUP BY 1, 2",
 				[]any{hour, hour, now.Add(-48 * time.Hour).Truncate(time.Hour).UnixMilli(), now.Truncate(time.Hour).UnixMilli()}},
 			{"DELETE FROM minutes WHERE t < ?", []any{now.Add(-keepMinutes).UnixMilli()}},
 			{"DELETE FROM hours WHERE t < ?", []any{now.Add(-keepHours).UnixMilli()}},
@@ -105,6 +105,8 @@ func (s *Store) tidy(now time.Time) error {
 				(SELECT id, row_number() OVER (PARTITION BY agent ORDER BY at DESC, id DESC) AS n FROM events
 				WHERE kind NOT IN ('agent_token_created', 'agent_removed')) WHERE n > ?)`, []any{keepEvents}},
 			{"DELETE FROM commands WHERE at < ?", []any{now.Add(-keepLogs).UnixMilli()}},
+			// A mute is for one problem, comings and goings included, and not for the same a year later.
+			{"DELETE FROM mutes WHERE key NOT IN (SELECT key FROM alerts WHERE closed = 0 OR closed > ?)", []any{now.Add(-24 * time.Hour).UnixMilli()}},
 			{"DELETE FROM alerts WHERE closed > 0 AND closed < ?", []any{now.Add(-keepLogs).UnixMilli()}},
 		} {
 			if _, err := tx.Exec(q.sql, q.args...); err != nil {

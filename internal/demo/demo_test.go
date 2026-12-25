@@ -206,6 +206,7 @@ func TestRouting(t *testing.T) {
 	if len(jobs) != 1 || jobs[0].Args["link"] != "auto" || time.Until(time.UnixMilli(jobs[0].Next)) > time.Hour {
 		t.Fatalf("%+v", jobs)
 	}
+	time.Sleep(1500 * time.Millisecond) // the look it takes after a change is over: only the regular one is left
 	e.LoseRules()
 	e.until("the rule comes back after mwan3 restarts", func() bool { return slices.Equal(e.Rules(), []string{rule}) })
 	e.Set("lte", func(l *Link) { l.Status = "offline" })

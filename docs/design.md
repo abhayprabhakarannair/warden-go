@@ -29,7 +29,7 @@
 | a viewer's login | see everything, devices on the LAN included | change anything |
 | an admin's login, or the control plane | run any command that agents offer, make and replace agents' tokens, remove agents with their measurements | run anything else: agents have a fixed list, decided by the configuration on each machine |
 
-The page has a strict Content-Security-Policy and shows names from the LAN only as text. Requests from other sites are refused.
+The page has a strict Content-Security-Policy and shows names from the LAN only as text. Requests from other sites that would change something are refused.
 
 ## Adding a module
 

@@ -30,6 +30,9 @@ func TestConditions(t *testing.T) {
 		a.Usage = map[string]int64{"one": 799, "two": 800, "three": 949, "four": 950}
 		var got []string
 		for _, x := range conditions(a) {
+			if kind, _, _ := strings.Cut(strings.TrimPrefix(x.key, "router/"), ":"); source[kind] != c.module {
+				t.Errorf("%s would be over as soon as %s can't be read: add it to source", kind, c.module)
+			}
 			got = append(got, strings.TrimPrefix(x.key, "router/")+"="+x.severity)
 		}
 		slices.Sort(got)

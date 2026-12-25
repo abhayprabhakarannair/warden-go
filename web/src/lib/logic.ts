@@ -137,6 +137,7 @@ export function health(series: Record<string, Point[]> | undefined, name: string
     }
   };
   mark('up', v => (v < 0.95 ? 'down' : 'ok'));
+  // 5 % and 300 ms are where the agent calls a link bad: internal/modules/links.go
   mark('loss', v => (v >= 5 ? 'bad' : ''));
   mark('latency', v => (v >= 300 ? 'bad' : ''));
   return out;

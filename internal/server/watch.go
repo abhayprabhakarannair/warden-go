@@ -233,7 +233,7 @@ func conditions(a *Agent) (list []condition) {
 				}
 				add("degraded:"+l.Name, "warning", 5*time.Minute, "%s is up but bad%s", l.Name, why)
 			}
-			if used := float64(a.Usage[l.Name]) / float64(l.CapBytes) * 100; l.CapBytes > 0 && used >= 80 {
+			if used := float64(a.Usage[l.Name]) / float64(l.CapBytes) * 100; l.CapBytes > 0 && used >= 80 { // 80 and 95 also in LinkRow.svelte
 				severity := "warning"
 				if used >= 95 {
 					severity = "critical"
@@ -243,7 +243,7 @@ func conditions(a *Agent) (list []condition) {
 		}
 	}
 	if d, ok := get[wire.System](a, "system"); ok {
-		if d.MemPct != nil && *d.MemPct >= 90 {
+		if d.MemPct != nil && *d.MemPct >= 90 { // 90 also in MachineRow.svelte
 			add("mem", "warning", 5*time.Minute, "%s has little memory left", a.Name)
 		}
 		for _, disk := range d.Disks {
